@@ -1,0 +1,2 @@
+# patches keep the whitespace of the QEMU sources they change
+*.patch -whitespace

@@ -1,0 +1,125 @@
+{
+	"schema": 1,
+	"checked": "2026-12-24",
+	"minimumMacOS": "15.0",
+	"qemu": {
+		"description": "Upstream QEMU, the official release tarball. It also holds the edk2 firmware and the iPXE ROM (pc-bios/) and their sources (roms/edk2, roms/ipxe)",
+		"version": "11.1.4",
+		"file": "qemu-11.1.4.tar.xz",
+		"url": "https://download.qemu.org/qemu-11.1.4.tar.xz",
+		"sha256": "2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458",
+		"size": 141844288,
+		"signatureUrl": "https://download.qemu.org/qemu-11.1.4.tar.xz.sig",
+		"signingKey": "CEACC9E15534EBABB82D3FA03353C9CEF108B584",
+		"license": "GPL-2.0-only"
+	},
+	"dtc": {
+		"description": "libfdt, built into QEMU (--enable-fdt=internal). QEMU's configure clones it from the commit pinned in subprojects/dtc.wrap of the tarball; build.sh checks the commit and puts the tree in the source archive",
+		"url": "https://gitlab.com/qemu-project/dtc.git",
+		"commit": "b6910bec11614980a21e46fbccc35934b671bd81",
+		"license": "GPL-2.0-or-later OR BSD-2-Clause"
+	},
+	"bottles": [
+		{
+			"formula": "glib",
+			"version": "2.90.3",
+			"platform": "arm64_sequoia",
+			"file": "glib--2.90.3.arm64_sequoia.bottle.tar.gz",
+			"url": "https://ghcr.io/v2/homebrew/core/glib/blobs/sha256:501f09d5ec7a42388a5add8e346d8d94ee160a6bcd8cc1dc18cfda7b1441d9e9",
+			"sha256": "501f09d5ec7a42388a5add8e346d8d94ee160a6bcd8cc1dc18cfda7b1441d9e9",
+			"size": 9487042,
+			"root": "glib/2.90.3",
+			"pkgConfig": { "glib-2.0": "2.90.3" },
+			"libraries": ["lib/libglib-2.0.0.dylib"],
+			"licenseFiles": ["LGPL-2.1-or-later.txt"],
+			"license": "LGPL-2.1-or-later",
+			"source": {
+				"file": "glib-2.90.3.tar.xz",
+				"url": "https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz",
+				"sha256": "03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574",
+				"size": 5874344
+			}
+		},
+		{
+			"formula": "gettext",
+			"version": "1.0",
+			"platform": "arm64_sequoia",
+			"file": "gettext--1.0.arm64_sequoia.bottle.2.tar.gz",
+			"url": "https://ghcr.io/v2/homebrew/core/gettext/blobs/sha256:98a116d35792ccd730360ffc8c0d8fc5799b2282b96bb7696192c573f064a331",
+			"sha256": "98a116d35792ccd730360ffc8c0d8fc5799b2282b96bb7696192c573f064a331",
+			"size": 10296282,
+			"root": "gettext/1.0",
+			"pkgConfig": {},
+			"libraries": ["lib/libintl.8.dylib"],
+			"licenseFiles": [],
+			"license": "LGPL-2.1-or-later (libintl; the gettext tools are GPL-3.0-or-later and are not shipped)",
+			"source": {
+				"file": "gettext-1.0.tar.gz",
+				"url": "https://ftp.gnu.org/gnu/gettext/gettext-1.0.tar.gz",
+				"sha256": "85d99b79c981a404874c02e0342176cf75c7698e2b51fe41031cf6526d974f1a",
+				"size": 32694085,
+				"licenseFiles": ["gettext-1.0/gettext-runtime/intl/COPYING.LIB"]
+			}
+		},
+		{
+			"formula": "pcre2",
+			"version": "10.50",
+			"platform": "arm64_sequoia",
+			"file": "pcre2--10.50.arm64_sequoia.bottle.tar.gz",
+			"url": "https://ghcr.io/v2/homebrew/core/pcre2/blobs/sha256:5b3afb3d71d965685599d42dbebd99fdef88dcbd21a016589bbdb1bbfec9e6d0",
+			"sha256": "5b3afb3d71d965685599d42dbebd99fdef88dcbd21a016589bbdb1bbfec9e6d0",
+			"size": 2613770,
+			"root": "pcre2/10.50",
+			"pkgConfig": { "libpcre2-8": "10.50" },
+			"libraries": ["lib/libpcre2-8.0.dylib"],
+			"licenseFiles": ["LICENCE.md"],
+			"license": "BSD-3-Clause",
+			"source": {
+				"file": "pcre2-10.50.tar.bz2",
+				"url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2",
+				"sha256": "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d",
+				"size": 2570952
+			}
+		},
+		{
+			"formula": "pixman",
+			"version": "0.46.4",
+			"platform": "arm64_sequoia",
+			"file": "pixman--0.46.4.arm64_sequoia.bottle.1.tar.gz",
+			"url": "https://ghcr.io/v2/homebrew/core/pixman/blobs/sha256:86f5fc013d2b22bbe41c1c14661287bf8e8e4c3ac95cd05b08b886d24918fe34",
+			"sha256": "86f5fc013d2b22bbe41c1c14661287bf8e8e4c3ac95cd05b08b886d24918fe34",
+			"size": 416288,
+			"root": "pixman/0.46.4",
+			"pkgConfig": { "pixman-1": "0.46.4" },
+			"libraries": ["lib/libpixman-1.0.dylib"],
+			"licenseFiles": ["COPYING"],
+			"license": "MIT",
+			"source": {
+				"file": "pixman-0.46.4.tar.gz",
+				"url": "https://cairographics.org/releases/pixman-0.46.4.tar.gz",
+				"sha256": "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c",
+				"size": 827198
+			}
+		},
+		{
+			"formula": "libslirp",
+			"version": "4.9.9",
+			"platform": "arm64_sequoia",
+			"file": "libslirp--4.9.9.arm64_sequoia.bottle.tar.gz",
+			"url": "https://ghcr.io/v2/homebrew/core/libslirp/blobs/sha256:3d43e8dcfde37a344d59125d92ef9edb5e9cdd922691753ff5f3d7d3702af07a",
+			"sha256": "3d43e8dcfde37a344d59125d92ef9edb5e9cdd922691753ff5f3d7d3702af07a",
+			"size": 163941,
+			"root": "libslirp/4.9.9",
+			"pkgConfig": { "slirp": "4.9.9" },
+			"libraries": ["lib/libslirp.0.dylib"],
+			"licenseFiles": ["COPYRIGHT", "LICENSE"],
+			"license": "BSD-3-Clause",
+			"source": {
+				"file": "libslirp-v4.9.9.tar.gz",
+				"url": "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.9/libslirp-v4.9.9.tar.gz",
+				"sha256": "687025a9920bbb2ac22359b7fba0a29f445d2707d40e3177b1c4609f5cadf2e3",
+				"size": 184199
+			}
+		}
+	]
+}

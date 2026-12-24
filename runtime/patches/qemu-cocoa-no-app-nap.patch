@@ -1,0 +1,72 @@
+Try BxOS runtime patch: qemu-cocoa-no-app-nap
+
+What: holds an NSProcessInfo activity while the VM runs, so macOS does not put
+QEMU in App Nap. Idle system sleep stays allowed. BXOSTRY_APP_NAP=1 leaves
+the activity out, for measurements.
+
+Why: a hidden, covered or minimized QEMU window otherwise slows the guest to a
+few percent of its speed (OmacVM's measurement, quoted below).
+
+Origin: Try Omarchy (MIT, Copyright (c) 2026 Try Omarchy contributors),
+macos/patches/qemu-cocoa-no-app-nap.patch at commit c265e57e3dbbbf1eabba798db5b593348de79fa5
+(https://github.com/omacom/try-omarchy/blob/c265e57e3dbbbf1eabba798db5b593348de79fa5/macos/patches/qemu-cocoa-no-app-nap.patch).
+Changes here: TRYOMARCHY_APP_NAP renamed to BXOSTRY_APP_NAP, and the log and activity
+texts say Try BxOS. Its own description follows.
+Upstream QEMU status: not submitted upstream as far as we know.
+Applies to: QEMU 11.1.4, after the patches before it in patches/series.
+
+From: Try Omarchy contributors
+Subject: [PATCH] cocoa: keep App Nap off while the VM runs
+
+Try Omarchy applies it after its other Cocoa patches; here it applies on its own.
+
+macOS naps an app none of whose windows can be seen: the screen locked, the
+VM's full screen on another Space, the window minimized or covered. A napped
+QEMU runs every thread, the vCPUs too, at background priority and the guest
+crawls. OmacVM (MIT) measured 2-20 % of normal guest speed on an M4 Max with
+the screen locked and four busy vCPUs, and fixed it the same way. Hold an
+NSProcessInfo activity (NSActivityUserInitiatedAllowingIdleSystemSleep) from
+the start of the run loop: the VM keeps working out of sight, as UTM's and
+Parallels' VM processes do, and an idle Mac can still sleep. Pausing the
+VM for Mac sleep is left to the app that starts QEMU. BXOSTRY_APP_NAP=1 leaves the
+activity out, for measurements. QEMU's log says which applies.
+
+--- a/ui/cocoa.m
++++ b/ui/cocoa.m
+@@ -2469,8 +2469,36 @@ static void cocoa_clipboard_request(QemuClipboardInfo *info,
+     }
+ }
+ 
++/*
++ * macOS naps an app none of whose windows can be seen (the screen locked, the
++ * VM's full screen on another Space, the window minimized or covered). Every
++ * QEMU thread, the vCPUs too, then runs at background priority, and the guest
++ * slows to a fraction of its speed. Hold an activity for the whole run so the
++ * VM keeps working while nobody looks at it; idle system sleep stays allowed,
++ * and the app pauses the VM itself for Mac sleep. BXOSTRY_APP_NAP=1 lets
++ * macOS nap it, for measurements.
++ */
++static void cocoa_hold_no_app_nap_activity(void)
++{
++    static id activity;
++    const char *allow = getenv("BXOSTRY_APP_NAP");
++
++    if (activity) {
++        return;
++    }
++    if (allow && strcmp(allow, "1") == 0) {
++        info_report("Try BxOS: App Nap allowed (BXOSTRY_APP_NAP=1)");
++        return;
++    }
++    activity = [[[NSProcessInfo processInfo]
++        beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
++                          reason:@"Try BxOS is running"] retain];
++    info_report("Try BxOS: App Nap off while the VM runs");
++}
++
+ static int cocoa_main(void)
+ {
++    cocoa_hold_no_app_nap_activity();
+     COCOA_DEBUG("Main thread: entering OSX run loop\n");
+     [NSApp run];
+     COCOA_DEBUG("Main thread: left OSX run loop, which should never happen\n");
