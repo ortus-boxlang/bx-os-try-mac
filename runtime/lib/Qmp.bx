@@ -91,6 +91,26 @@ class {
 	}
 
 	/**
+	 * Asks QEMU to quit. QEMU may close the connection before or while its reply is read (on Windows as a connection reset), so
+	 * a closed connection counts as done here; the caller checks QEMU's exit code.
+	 *
+	 * @throws QmpError when QEMU answers with an error.
+	 */
+	void function quit() {
+		variables.connection.writeLine( jsonSerialize( [ "execute" : "quit" ] ) );
+		var reply = {};
+		try {
+			reply = read();
+		} catch ( any error ) {
+			// QEMU closed the connection: it is quitting
+			return;
+		}
+		if ( reply.keyExists( "error" ) ) {
+			throw( type = "QmpError", message = "quit: " & jsonSerialize( reply.error ) );
+		}
+	}
+
+	/**
 	 * Closes the connection, ignoring errors.
 	 */
 	void function close() {

@@ -214,7 +214,7 @@ class {
 			}
 			systemOutput( "ok   the screendump is not flat: #screen#", true );
 
-			qmp.run( "quit" );
+			qmp.quit();
 		} finally {
 			qmp.close();
 		}
