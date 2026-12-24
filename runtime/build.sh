@@ -38,7 +38,7 @@ downloads=""
 prepare_only="no"
 source_archive="yes"
 version=""
-build=""
+build_stamp=""
 usage() { echo "usage: runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source] [--version VERSION] [--build FILE]" >&2; exit 2; }
 while (($#)); do
 	case "$1" in
@@ -48,7 +48,7 @@ while (($#)); do
 		--prepare-only) prepare_only="yes"; shift ;;
 		--no-source) source_archive="no"; shift ;;
 		--version) [[ $# -ge 2 ]] || usage; version="$2"; shift 2 ;;
-		--build) [[ $# -ge 2 ]] || usage; build="$2"; shift 2 ;;
+		--build) [[ $# -ge 2 ]] || usage; build_stamp="$2"; shift 2 ;;
 		*) usage ;;
 	esac
 done
@@ -71,9 +71,9 @@ lock="$runtime_folder/sources.lock.json"
 patches="$runtime_folder/patches"
 [[ -n "$version" ]] || version="$(tr -d '[:space:]' < "$runtime_folder/VERSION")"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-snapshot)?$ ]] || die "the version is not MAJOR.MINOR.PATCH[-snapshot]: $version"
-if [[ -n "$build" ]]; then
-	[[ -f "$build" ]] || die "no build stamp at $build"
-	build="$(cd "$(dirname "$build")" && pwd)/$(basename "$build")"
+if [[ -n "$build_stamp" ]]; then
+	[[ -f "$build_stamp" ]] || die "no build stamp at $build_stamp"
+	build_stamp="$(cd "$(dirname "$build_stamp")" && pwd)/$(basename "$build_stamp")"
 fi
 name="bxos-try-runtime-macos-arm64-$version"
 
@@ -287,7 +287,7 @@ otool -l "$program" | awk '$1 == "minos" { print $2 }' | grep -qx "$minimum_maco
 
 commit="$(git -C "$repository" rev-parse HEAD 2>/dev/null || echo unknown)"
 if [[ "$commit" != unknown && -n "$(git -C "$repository" status --porcelain 2>/dev/null)" ]]; then commit="$commit-dirty"; fi
-helper runtime-json --lock "$lock" --runtime "$staged" --version "$version" --patches "$patches" --commit "$commit" ${build:+--build "$build"}
+helper runtime-json --lock "$lock" --runtime "$staged" --version "$version" --patches "$patches" --commit "$commit" ${build_stamp:+--build "$build_stamp"}
 
 log "archive"
 rm -f "$output/$name.tar.gz" "$output/$name.tar.gz.sha-256" "$output/$name.json"
