@@ -1,0 +1,26 @@
+# BxOS's one format (the same as bx-os-try): tabs for indentation, shown 4 wide.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = tab
+indent_size = 4
+tab_width = 4
+
+# YAML does not allow tabs
+[*.{yml,yaml}]
+indent_style = space
+indent_size = 2
+
+# Markdown: indentation and trailing spaces carry meaning
+[*.md]
+indent_style = unset
+trim_trailing_whitespace = false
+
+# Patches: every byte carries meaning (context lines end in spaces, tabs come from QEMU)
+[*.patch]
+indent_style = unset
+trim_trailing_whitespace = false

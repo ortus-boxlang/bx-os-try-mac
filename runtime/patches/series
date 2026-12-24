@@ -1,0 +1,7 @@
+# Applied in this order by build.sh (patch -p1, no fuzz).
+qemu-9p-guest-owner.patch
+qemu-darwin-strchrnul-compat.patch
+qemu-hvf-free-page-reclaim.patch
+qemu-hvf-mapped-sections.patch
+qemu-cocoa-no-app-nap.patch
+qemu-cocoa-product-identity.patch

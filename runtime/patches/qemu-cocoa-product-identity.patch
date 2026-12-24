@@ -1,0 +1,184 @@
+Try BxOS runtime patch: qemu-cocoa-product-identity
+
+What: names the process, the window, the application menu and the About
+panel after -name (the app passes -name "Try BxOS"), and sets the Dock icon
+from BXOSTRY_PRODUCT_ICON (an absolute path to an .icns file) or, without
+it, from "<name>.icns" in the Resources folder of the app bundle that holds
+QEMU (Contents/Resources/qemu/bin/qemu-system-aarch64, three folders up).
+
+Why: QEMU owns the visible Cocoa window, so macOS shows it in the Dock and
+the menu bar as "QEMU" with QEMU's icon instead of Try BxOS.
+
+Origin: Try Omarchy (MIT, Copyright (c) 2026 Try Omarchy contributors),
+macos/patches/qemu-cocoa-product-identity.patch at commit c265e57e3dbbbf1eabba798db5b593348de79fa5
+(https://github.com/omacom/try-omarchy/blob/c265e57e3dbbbf1eabba798db5b593348de79fa5/macos/patches/qemu-cocoa-product-identity.patch).
+Changes here: refreshed for QEMU 11.1.4 so it applies without fuzz (upstream
+applies with fuzz 2 after the patches before it); the default name is
+Try BxOS; TRYOMARCHY_PRODUCT_ICON renamed to BXOSTRY_PRODUCT_ICON; the
+fallback icon file is "<name>.icns" instead of TryOmarchy.icns.
+Unverified: that the app bundle's icon is named "Try BxOS.icns" (the app can
+always set BXOSTRY_PRODUCT_ICON).
+Upstream QEMU status: not submitted upstream as far as we know.
+Applies to: QEMU 11.1.4, after the patches before it in patches/series.
+
+From: Try Omarchy contributors
+Subject: [PATCH] cocoa: present the VM as the app that runs it on macOS
+
+QEMU owns the visible Cocoa window, so macOS gives its process the Dock entry
+instead of the launcher app. Name the process, the window and the application
+menu after -name, which the launcher sets to the product. Load the icon from
+BXOSTRY_PRODUCT_ICON, or else from "<name>.icns" in the Resources folder of
+the bundle that holds the real executable.
+
+--- a/ui/cocoa.m
++++ b/ui/cocoa.m
+@@ -141,6 +141,13 @@
+     return val;
+ }
+ 
++static NSString *cocoa_product_name(void)
++{
++    NSString *name = qemu_name ? [NSString stringWithUTF8String:qemu_name] : nil;
++
++    return [name length] ? name : @"Try BxOS";
++}
++
+ static int cocoa_keycode_to_linux(int keycode)
+ {
+     if (qemu_input_map_osx_to_linux_len <= keycode) {
+@@ -1057,10 +1064,7 @@
+ {
+     COCOA_DEBUG("QemuCocoaView: grabMouse\n");
+ 
+-    if (qemu_name)
+-        [[self window] setTitle:[NSString stringWithFormat:@"QEMU %s - (Press  " UC_CTRL_KEY " " UC_ALT_KEY " G  to release Mouse)", qemu_name]];
+-    else
+-        [[self window] setTitle:@"QEMU - (Press  " UC_CTRL_KEY " " UC_ALT_KEY " G  to release Mouse)"];
++    [[self window] setTitle:[NSString stringWithFormat:@"%@ - (Press  " UC_CTRL_KEY " " UC_ALT_KEY " G  to release Mouse)", cocoa_product_name()]];
+     [self hideCursor];
+     CGAssociateMouseAndMouseCursorPosition(isAbsoluteEnabled);
+     isMouseGrabbed = TRUE; // while isMouseGrabbed = TRUE, QemuCocoaApp sends all events to [cocoaView handleEvent:]
+@@ -1070,10 +1074,7 @@
+ {
+     COCOA_DEBUG("QemuCocoaView: ungrabMouse\n");
+ 
+-    if (qemu_name)
+-        [[self window] setTitle:[NSString stringWithFormat:@"QEMU %s", qemu_name]];
+-    else
+-        [[self window] setTitle:@"QEMU"];
++    [[self window] setTitle:cocoa_product_name()];
+     [self unhideCursor];
+     CGAssociateMouseAndMouseCursorPosition(TRUE);
+     isMouseGrabbed = FALSE;
+@@ -1180,7 +1181,7 @@
+         }
+         [window setAcceptsMouseMovedEvents:YES];
+         [window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+-        [window setTitle:qemu_name ? [NSString stringWithFormat:@"QEMU %s", qemu_name] : @"QEMU"];
++        [window setTitle:cocoa_product_name()];
+         [window setContentView:cocoaView];
+         [window makeKeyAndOrderFront:self];
+         [window center];
+@@ -1506,7 +1507,7 @@
+ {
+     NSAlert *alert = [NSAlert new];
+     [alert autorelease];
+-    [alert setMessageText: @"Are you sure you want to quit QEMU?"];
++    [alert setMessageText: [NSString stringWithFormat:@"Are you sure you want to quit %@?", cocoa_product_name()]];
+     [alert addButtonWithTitle: @"Cancel"];
+     [alert addButtonWithTitle: @"Quit"];
+     if([alert runModal] == NSAlertSecondButtonReturn) {
+@@ -1520,20 +1521,16 @@
+ - (IBAction) do_about_menu_item: (id) sender
+ {
+     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+-    char *icon_path_c = get_relocated_path(CONFIG_QEMU_ICONDIR "/hicolor/512x512/apps/qemu.png");
+-    NSString *icon_path = [NSString stringWithUTF8String:icon_path_c];
+-    g_free(icon_path_c);
+-    NSImage *icon = [[NSImage alloc] initWithContentsOfFile:icon_path];
+     NSString *version = @"QEMU emulator version " QEMU_FULL_VERSION;
+     NSString *copyright = @QEMU_COPYRIGHT;
+-    NSDictionary *options;
++    NSImage *icon = [NSApp applicationIconImage];
++    NSDictionary *options = nil;
+     if (icon) {
+         options = @{
+             NSAboutPanelOptionApplicationIcon : icon,
+             NSAboutPanelOptionApplicationVersion : version,
+             @"Copyright" : copyright,
+         };
+-        [icon release];
+     } else {
+         options = @{
+             NSAboutPanelOptionApplicationVersion : version,
+@@ -1600,17 +1597,17 @@
+ 
+     // Application menu
+     menu = [[NSMenu alloc] initWithTitle:@""];
+-    [menu addItemWithTitle:@"About QEMU" action:@selector(do_about_menu_item:) keyEquivalent:@""]; // About QEMU
++    [menu addItemWithTitle:[@"About " stringByAppendingString:cocoa_product_name()] action:@selector(do_about_menu_item:) keyEquivalent:@""];
+     [menu addItem:[NSMenuItem separatorItem]]; //Separator
+     menuItem = [menu addItemWithTitle:@"Services" action:nil keyEquivalent:@""];
+     [menuItem setSubmenu:[NSApp servicesMenu]];
+     [menu addItem:[NSMenuItem separatorItem]];
+-    [menu addItemWithTitle:@"Hide QEMU" action:@selector(hide:) keyEquivalent:@"h"]; //Hide QEMU
++    [menu addItemWithTitle:[@"Hide " stringByAppendingString:cocoa_product_name()] action:@selector(hide:) keyEquivalent:@"h"];
+     menuItem = (NSMenuItem *)[menu addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"]; // Hide Others
+     [menuItem setKeyEquivalentModifierMask:(NSEventModifierFlagOption|NSEventModifierFlagCommand)];
+     [menu addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""]; // Show All
+     [menu addItem:[NSMenuItem separatorItem]]; //Separator
+-    [menu addItemWithTitle:@"Quit QEMU" action:@selector(terminate:) keyEquivalent:@"q"];
++    [menu addItemWithTitle:[@"Quit " stringByAppendingString:cocoa_product_name()] action:@selector(terminate:) keyEquivalent:@"q"];
+     menuItem = [[NSMenuItem alloc] initWithTitle:@"Apple" action:nil keyEquivalent:@""];
+     [menuItem setSubmenu:menu];
+     [[NSApp mainMenu] addItem:menuItem];
+@@ -1989,6 +1986,39 @@
+     });
+ }
+ 
++static void cocoa_set_product_icon(void)
++{
++    const char *configured = getenv("BXOSTRY_PRODUCT_ICON");
++    NSString *iconPath = nil;
++
++    if (configured && configured[0] == '/') {
++        iconPath = [NSString stringWithUTF8String:configured];
++    } else {
++        NSArray *arguments = [[NSProcessInfo processInfo] arguments];
++
++        if ([arguments count] == 0) {
++            return;
++        }
++
++        NSString *executablePath =
++            [[arguments objectAtIndex:0] stringByResolvingSymlinksInPath];
++        NSString *resourcesPath =
++            [[[executablePath stringByDeletingLastPathComponent]
++              stringByDeletingLastPathComponent]
++             stringByDeletingLastPathComponent];
++        iconPath =
++            [resourcesPath stringByAppendingPathComponent:
++                [cocoa_product_name() stringByAppendingString:@".icns"]];
++    }
++
++    NSImage *icon = iconPath ? [[NSImage alloc] initWithContentsOfFile:iconPath] : nil;
++
++    if (icon) {
++        [NSApp setApplicationIconImage:icon];
++        [icon release];
++    }
++}
++
+ static void cocoa_display_init(DisplayState *ds, DisplayOptions *opts)
+ {
+     NSAutoreleasePool * pool = [[NSAutoreleasePool alloc] init];
+@@ -2000,7 +2030,9 @@
+     ProcessSerialNumber psn = { 0, kCurrentProcess };
+     TransformProcessType(&psn, kProcessTransformToForegroundApplication);
+ 
++    [[NSProcessInfo processInfo] setProcessName:cocoa_product_name()];
+     [QemuApplication sharedApplication];
++    cocoa_set_product_icon();
+ 
+     // Create an Application controller
+     QemuCocoaAppController *controller = [[QemuCocoaAppController alloc] init];
