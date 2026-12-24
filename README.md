@@ -118,15 +118,25 @@ This repository signs ad-hoc: `build.sh` signs each library, then QEMU with `qem
 
 Developer ID signing and notarization happen in the app's CI, not here: it unpacks the runtime into the app's resources, signs each library and then QEMU with `--options runtime --timestamp --entitlements qemu.entitlements` and the Ortus Developer ID, inside out, and Tauri then signs and notarizes the whole app. The release build has no `com.apple.security.cs.allow-jit`, so TCG does not work under the hardened runtime; the app always uses HVF on macOS.
 
-## Releases (planned)
+## Releases
 
-Each release is the archive, its `.sha-256`, the `runtime.json` copy, a signature and the source archive, at:
+The same flow as BxOS. `runtime/VERSION` holds the base version, and `scripts/release.sh` (tested by `scripts/release-test.sh`) does the rest.
+
+| Push to | Version | Publishes |
+|---|---|---|
+| `development` | `X.Y.Z-snapshot+BUILD` | S3 `beta` and the rolling GitHub release `snapshot`, both replaced by the next snapshot |
+| `main` | `X.Y.Z` | S3 `stable`, tag `vX.Y.Z` and its GitHub release. Then development moves to the next minor |
+
+Pull requests only build and test. A patch release is a manual edit of `runtime/VERSION` on development before merging to main. `runtime/build.sh --version X.Y.Z[-snapshot] --build FILE` is what CI runs; `FILE` (from `scripts/release.sh metadata --json`) stamps `runtime.json` with the build version, number, date, commit and channel.
+
+Each release is the archive, its `.sha-256`, the `runtime.json` copy and the source archive. On S3:
 
 ```text
-https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/VERSION/
+https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/VERSION/   the files (X.Y.Z-snapshot or X.Y.Z)
+https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/latest.json  {beta, stable}: version, build, url, sha256, size, source, manifest
 ```
 
-The app pins one runtime version in its `runtime.lock.json`, so a runtime change reaches people with the next app release.
+The app follows `beta` on its development branch and pins an exact `stable` version for its releases (its `runtime.lock.json`).
 
 Before each release, on an Apple Silicon Mac (by hand, until a self-hosted runner does it):
 
@@ -135,7 +145,7 @@ Before each release, on an Apple Silicon Mac (by hand, until a self-hosted runne
 3. A file written in the shared folder by the guest user, and read back on the Mac.
 4. With the window hidden or covered, the guest keeps its speed (App Nap); QMP `stop` and `cont` around host sleep.
 
-Plan: version 0.1.0 is checked on a Mac and released by a workflow on a tag; then `--disable-download` with the Python wheels and dtc vendored, as Try Omarchy does; then the 3D runtime from Try Omarchy's full build (VirGL, ANGLE, libepoxy, the Cocoa OpenGL and input patches, SDL audio, the libslirp patches), keeping TCG for CI.
+Plan: version 0.1.0 is checked on a Mac before its release from main; then `--disable-download` with the Python wheels and dtc vendored, as Try Omarchy does; then the 3D runtime from Try Omarchy's full build (VirGL, ANGLE, libepoxy, the Cocoa OpenGL and input patches, SDL audio, the libslirp patches), keeping TCG for CI.
 
 ## Starting point
 

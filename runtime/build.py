@@ -207,6 +207,17 @@ def command_check_links(arguments):
 		fail("\n".join(problems))
 
 
+def read_build(path, version):
+	"""The build stamp for runtime.json: scripts/release.sh metadata --json FILE in CI, empty for a local build."""
+	if not path:
+		return {}
+	metadata = load(path)
+	if metadata.get("version") != version:
+		fail("%s is for version %s, not %s" % (path, metadata.get("version"), version))
+	keys = ("build_version", "build_id", "build_date", "revision", "channel")
+	return {key: metadata[key] for key in keys if key in metadata}
+
+
 def command_runtime_json(arguments):
 	lock = load(arguments.lock)
 	runtime = os.path.abspath(arguments.runtime)
@@ -234,6 +245,7 @@ def command_runtime_json(arguments):
 		"program": "bin/qemu-system-aarch64",
 		"firmware": {"code": "share/qemu/edk2-aarch64-code.fd", "vars": "share/qemu/edk2-arm-vars.fd"},
 		"entitlements": "qemu.entitlements",
+		"build": read_build(arguments.build, arguments.version),
 		"qemu": {
 			"version": lock["qemu"]["version"],
 			"url": lock["qemu"]["url"],
@@ -287,6 +299,7 @@ def main():
 	command.add_argument("--version", required=True)
 	command.add_argument("--patches", required=True)
 	command.add_argument("--commit", required=True)
+	command.add_argument("--build", help="scripts/release.sh metadata --json FILE: stamps runtime.json with the build")
 	command.set_defaults(run=command_runtime_json)
 	arguments = parser.parse_args()
 	arguments.run(arguments)

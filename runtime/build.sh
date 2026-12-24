@@ -3,7 +3,7 @@
 # HVF and TCG accelerators, the Cocoa display (no OpenGL), user networking (libslirp) and virtio-9p, linked against
 # checksum-pinned Homebrew bottles of glib, libintl, pcre2, pixman and libslirp (sources.lock.json).
 #
-#   runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source]
+#   runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source] [--version VERSION] [--build FILE]
 #
 # Writes to --output (default dist):
 #   qemu/                                                     the folder the app bundles as Contents/Resources/qemu
@@ -23,6 +23,7 @@
 # --prepare-only downloads and checks every input, unpacks QEMU and applies the patches, then stops. It runs on Linux too (CI
 # uses it to prove that the pins and the patches still hold). --downloads keeps the downloads between runs (default
 # WORK/downloads); a file there is used only when its SHA-256 matches the lock. --no-source skips the source archive.
+# --version is X.Y.Z or X.Y.Z-snapshot (default: runtime/VERSION); --build FILE (scripts/release.sh metadata --json) stamps runtime.json.
 #
 # The full build needs an Apple Silicon Mac with macOS 15 or newer, the Xcode command line tools, python3, ninja and
 # pkg-config (Homebrew: brew install ninja pkgconf).
@@ -35,7 +36,9 @@ work="$repository/build"
 downloads=""
 prepare_only="no"
 source_archive="yes"
-usage() { echo "usage: runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source]" >&2; exit 2; }
+version=""
+build=""
+usage() { echo "usage: runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source] [--version VERSION] [--build FILE]" >&2; exit 2; }
 while (($#)); do
 	case "$1" in
 		--output) [[ $# -ge 2 ]] || usage; output="$2"; shift 2 ;;
@@ -43,6 +46,8 @@ while (($#)); do
 		--downloads) [[ $# -ge 2 ]] || usage; downloads="$2"; shift 2 ;;
 		--prepare-only) prepare_only="yes"; shift ;;
 		--no-source) source_archive="no"; shift ;;
+		--version) [[ $# -ge 2 ]] || usage; version="$2"; shift 2 ;;
+		--build) [[ $# -ge 2 ]] || usage; build="$2"; shift 2 ;;
 		*) usage ;;
 	esac
 done
@@ -62,8 +67,12 @@ helper() { python3 -I "$runtime_folder/build.py" "$@"; }
 
 lock="$runtime_folder/sources.lock.json"
 patches="$runtime_folder/patches"
-version="$(tr -d '[:space:]' < "$runtime_folder/VERSION")"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "runtime/VERSION is not MAJOR.MINOR.PATCH: $version"
+[[ -n "$version" ]] || version="$(tr -d '[:space:]' < "$runtime_folder/VERSION")"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-snapshot)?$ ]] || die "the version is not MAJOR.MINOR.PATCH[-snapshot]: $version"
+if [[ -n "$build" ]]; then
+	[[ -f "$build" ]] || die "no build stamp at $build"
+	build="$(cd "$(dirname "$build")" && pwd)/$(basename "$build")"
+fi
 name="bxos-try-runtime-macos-arm64-$version"
 
 for tool in curl tar patch python3 bunzip2; do
@@ -275,7 +284,7 @@ otool -l "$program" | awk '$1 == "minos" { print $2 }' | grep -qx "$minimum_maco
 
 commit="$(git -C "$repository" rev-parse HEAD 2>/dev/null || echo unknown)"
 if [[ "$commit" != unknown && -n "$(git -C "$repository" status --porcelain 2>/dev/null)" ]]; then commit="$commit-dirty"; fi
-helper runtime-json --lock "$lock" --runtime "$staged" --version "$version" --patches "$patches" --commit "$commit"
+helper runtime-json --lock "$lock" --runtime "$staged" --version "$version" --patches "$patches" --commit "$commit" ${build:+--build "$build"}
 
 log "archive"
 rm -f "$output/$name.tar.gz" "$output/$name.tar.gz.sha-256" "$output/$name.json"
