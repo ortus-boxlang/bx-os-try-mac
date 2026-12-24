@@ -3,24 +3,62 @@ name: Runtime (macOS arm64)
 # Builds the QEMU runtime for the Try BxOS app on macOS (runtime/build.sh) and boots a blank disk to the UEFI boot manager with
 # the app's launch arguments. GitHub's Apple Silicon runners cannot run HVF (no nested virtualization), so the boot uses TCG and
 # no window; HVF and the Cocoa window are checked on a real Mac (README.md).
+# Releases, the same flow as BxOS: development publishes X.Y.Z-snapshot+BUILD (S3 beta, the rolling GitHub release "snapshot"); a merge
+# to main releases X.Y.Z (S3 stable, tag vX.Y.Z, a GitHub release), then development moves to the next minor (scripts/release.sh).
 on:
   push:
     branches: [development, main]
   pull_request:
   workflow_dispatch:
 
+# a newer push cancels the older run of the same branch or pull request; a release (a push to main) is never cancelled
 concurrency:
   group: bxos-try-runtime-macos-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    name: Version (a release from main, a snapshot from anything else)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.m.outputs.version }}
+      base_version: ${{ steps.m.outputs.base_version }}
+      build_version: ${{ steps.m.outputs.build_version }}
+      channel: ${{ steps.m.outputs.channel }}
+      tag: ${{ steps.m.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the release helper
+        run: bash scripts/release-test.sh
+      - name: Version metadata
+        id: m
+        run: |
+          args=(); [[ "$GITHUB_REF" == refs/heads/main ]] || args+=(--snapshot)
+          mkdir -p version-out
+          bash scripts/release.sh metadata "${args[@]}" --build-id "$GITHUB_RUN_NUMBER" --revision "$GITHUB_SHA" --json version-out/version.json >> "$GITHUB_OUTPUT"
+          cat version-out/version.json
+      - name: Refuse to replace a stable release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.m.outputs.tag }}
+        run: |
+          count="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" --jq "[.[] | select(.ref == \"refs/tags/$RELEASE_TAG\")] | length")"
+          if [[ "$count" != 0 ]]; then echo "::error::Tag $RELEASE_TAG already exists. Merge the next development version before releasing."; exit 1; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-version
+          path: version-out/version.json
+
   check:
     name: Scripts, pins and patches (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      MATCHBOX: build/matchbox/matchbox
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -31,8 +69,11 @@ jobs:
         run: |
           for script in $(git ls-files '*.sh'); do bash -n "$script"; done
           shellcheck $(git ls-files '*.sh')
-          python3 -m py_compile runtime/build.py runtime/tests/qmp_smoke.py
           if git grep -nF "$(printf '\xe2\x80\x94')"; then echo "no em dashes, please"; exit 1; fi
+      - name: MatchBox
+        run: scripts/get-matchbox.sh "$MATCHBOX"
+      - name: Unit tests
+        run: '"$MATCHBOX" runtime/Tests.bx'
       - name: Download and check every pinned input, apply the patches
         run: runtime/build.sh --prepare-only
       - name: QEMU from Ubuntu
@@ -47,24 +88,34 @@ jobs:
             bunzip2 -c "build/source/qemu-11.1.4/pc-bios/$firmware.bz2" > "build/firmware/$firmware"
           done
           # --plain-share: Ubuntu's QEMU lacks patches/qemu-9p-guest-owner.patch and its guest_owner_* options
-          python3 -I runtime/tests/qmp_smoke.py --qemu "$(command -v qemu-system-aarch64)" \
+          "$MATCHBOX" runtime/QmpSmoke.bx --qemu "$(command -v qemu-system-aarch64)" \
             --code build/firmware/edk2-aarch64-code.fd --vars build/firmware/edk2-arm-vars.fd \
             --accelerator tcg --display none --plain-share --output build/smoke-linux
 
   macos:
     name: Build and boot (macOS arm64)
+    needs: version
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MATCHBOX: build/matchbox/matchbox
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-version
+          path: build/version
       - uses: actions/cache@v6
         with:
           path: build/downloads
           key: runtime-downloads-${{ hashFiles('runtime/sources.lock.json') }}
       - name: Build tools (not shipped)
         run: brew install ninja pkgconf
+      - name: MatchBox
+        run: scripts/get-matchbox.sh "$MATCHBOX"
       - name: Build the runtime
-        run: runtime/build.sh
+        run: runtime/build.sh --version "$VERSION" --build build/version/version.json
 
       - name: Features
         run: |
@@ -110,20 +161,20 @@ jobs:
       - name: Boot a blank disk to UEFI with the app's arguments (TCG, no window)
         run: |
           runtime=build/unpacked/qemu
-          python3 -I runtime/tests/qmp_smoke.py --qemu "$runtime/bin/qemu-system-aarch64" \
+          "$MATCHBOX" runtime/QmpSmoke.bx --qemu "$runtime/bin/qemu-system-aarch64" \
             --code "$runtime/share/qemu/edk2-aarch64-code.fd" --vars "$runtime/share/qemu/edk2-arm-vars.fd" \
             --accelerator tcg --display none --output build/smoke-none
       - name: The same with the Cocoa window (unverified on hosted runners, so it may fail)
         continue-on-error: true
         run: |
           runtime=build/unpacked/qemu
-          python3 -I runtime/tests/qmp_smoke.py --qemu "$runtime/bin/qemu-system-aarch64" \
+          "$MATCHBOX" runtime/QmpSmoke.bx --qemu "$runtime/bin/qemu-system-aarch64" \
             --code "$runtime/share/qemu/edk2-aarch64-code.fd" --vars "$runtime/share/qemu/edk2-arm-vars.fd" \
             --accelerator tcg --display cocoa --output build/smoke-cocoa
 
       - uses: actions/upload-artifact@v7
         with:
-          name: bxos-try-runtime-macos-arm64
+          name: bxos-try-runtime-macos-arm64-${{ env.VERSION }}
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha-256
@@ -131,7 +182,7 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
-          name: bxos-try-runtime-macos-arm64-source
+          name: bxos-try-runtime-macos-arm64-${{ env.VERSION }}-source
           path: |
             dist/*-source.tar
             dist/*-source.tar.sha-256
@@ -143,3 +194,128 @@ jobs:
           name: smoke-logs
           path: build/smoke-*/
           if-no-files-found: ignore
+
+  publish:
+    name: Publish (S3 ${{ needs.version.outputs.channel }}, GitHub release ${{ needs.version.outputs.tag }})
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/development' || github.ref == 'refs/heads/main')
+    needs: [version, check, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_VERSION: ${{ needs.version.outputs.build_version }}
+      CHANNEL: ${{ needs.version.outputs.channel }}
+      SNAPSHOT: ${{ github.ref != 'refs/heads/main' }}
+      PLATFORM: macos-arm64
+      BASE_URL: https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime
+      HAS_S3: ${{ secrets.AWS_ACCESS_KEY != '' && secrets.AWS_ACCESS_SECRET != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: bxos-try-runtime-macos-arm64-${{ needs.version.outputs.version }}
+          path: assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: bxos-try-runtime-macos-arm64-${{ needs.version.outputs.version }}-source
+          path: assets
+      - name: Lay out S3 (a snapshot replaces the last snapshot; a release folder is never touched again) and latest.json
+        run: |
+          set -euo pipefail
+          name="bxos-try-runtime-$PLATFORM-$VERSION"
+          (cd assets && sha256sum -c "$name.tar.gz.sha-256" "$name-source.tar.sha-256")
+          mkdir -p "publish/$PLATFORM/$VERSION"
+          cp assets/* "publish/$PLATFORM/$VERSION/"
+          size="$(stat -c %s "assets/$name.tar.gz")"
+          sha="$(cut -d' ' -f1 "assets/$name.tar.gz.sha-256")"
+          old="$(curl -fsSL "$BASE_URL/$PLATFORM/latest.json" || echo '{}')"
+          # the snapshot moves beta, a release moves stable; the app reads this to follow a channel
+          jq -n --argjson old "$old" --slurpfile runtime "assets/$name.json" --arg c "$CHANNEL" --arg url "$BASE_URL/$PLATFORM/$VERSION/$name.tar.gz" \
+            --arg sha "$sha" --argjson size "$size" \
+            '$old + {($c): {version: $runtime[0].version, build: $runtime[0].build, url: $url, sha256: $sha, size: $size,
+              source: ($url | sub("\\.tar\\.gz$"; "-source.tar")), manifest: ($url | sub("\\.tar\\.gz$"; ".json"))}}' > "publish/$PLATFORM/latest.json"
+          cat "publish/$PLATFORM/latest.json"
+      - name: Upload to S3 (public-read, under ortussolutions/bxos/try/runtime)
+        if: env.HAS_S3 == 'true'
+        uses: jakejarvis/s3-sync-action@master
+        with:
+          args: --acl public-read --cache-control ${{ needs.version.outputs.channel == 'stable' && 'public,max-age=31536000,immutable' || 'no-cache' }} --exclude '*/latest.json'
+        env:
+          AWS_S3_BUCKET: "downloads.ortussolutions.com"
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_ACCESS_SECRET }}
+          SOURCE_DIR: "publish"
+          DEST_DIR: "ortussolutions/bxos/try/runtime"
+      - name: Upload latest.json (never cached)
+        if: env.HAS_S3 == 'true'
+        uses: jakejarvis/s3-sync-action@master
+        with:
+          args: --acl public-read --cache-control no-cache --exclude '*' --include '*/latest.json'
+        env:
+          AWS_S3_BUCKET: "downloads.ortussolutions.com"
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_ACCESS_SECRET }}
+          SOURCE_DIR: "publish"
+          DEST_DIR: "ortussolutions/bxos/try/runtime"
+      - name: No S3 secrets
+        if: env.HAS_S3 != 'true'
+        run: echo "::warning::AWS_ACCESS_KEY or AWS_ACCESS_SECRET is missing, so nothing went to S3"
+      - name: Refuse a superseded snapshot
+        if: env.SNAPSHOT == 'true'
+        run: |
+          head="$(git ls-remote origin refs/heads/development | cut -f1)"
+          # a newer push builds its own snapshot: leave the GitHub snapshot to it
+          if [[ "$head" != "$GITHUB_SHA" ]]; then echo "::notice::A newer development commit supersedes this snapshot"; echo "SUPERSEDED=true" >> "$GITHUB_ENV"; fi
+      - name: Release notes, and move the snapshot tag to this commit
+        if: env.SUPERSEDED != 'true'
+        run: |
+          set -euo pipefail
+          kind="Release"; [[ "$SNAPSHOT" == true ]] && kind="Snapshot"
+          printf '%s\n' "$kind $BUILD_VERSION" "Revision: $GITHUB_SHA" '' \
+            "bxos-try-runtime-$PLATFORM-$VERSION.tar.gz is the QEMU runtime the Try BxOS app bundles; its .json lists every file, version and patch." \
+            "The -source.tar is the corresponding source (GPL-2.0). S3 channel: $CHANNEL ($BASE_URL/$PLATFORM/latest.json)." > release_notes.md
+          if [[ "$SNAPSHOT" == true ]]; then
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/snapshot" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/snapshot" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            else
+              gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/snapshot -f sha="$GITHUB_SHA" >/dev/null
+            fi
+            # the rolling snapshot keeps only this build's files
+            for asset in $(gh release view snapshot --json assets --jq '.assets[].name' 2>/dev/null || true); do gh release delete-asset snapshot "$asset" --yes; done
+          fi
+      - name: Publish the GitHub release
+        if: env.SUPERSEDED != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.version.outputs.build_version }}
+          body_path: release_notes.md
+          files: assets/*
+          fail_on_unmatched_files: true
+          generate_release_notes: false
+          draft: false
+          prerelease: ${{ github.ref != 'refs/heads/main' }}
+          make_latest: ${{ github.ref == 'refs/heads/main' }}
+      - name: Move development to the next minor
+        if: env.SNAPSHOT != 'true'
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin development
+          git checkout -B prepare-next-release origin/development
+          next="$(bash scripts/release.sh bump --released-version "$BASE_VERSION")"
+          git add runtime/VERSION
+          git commit -m "Prepare v$next development snapshots"
+          git push origin HEAD:development
+      - name: Build the next-version snapshot
+        if: env.SNAPSHOT != 'true'
+        # a push made with the run's token starts no workflow, so start the development build by hand
+        run: gh workflow run runtime.yml --ref development

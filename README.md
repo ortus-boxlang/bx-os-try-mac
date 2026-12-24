@@ -68,19 +68,25 @@ runtime/
 ├── sources.lock.json    every input: URL, version, SHA-256 (QEMU, dtc, the five bottles and their sources)
 ├── patches/             one patch per change, each with its reason and origin; series gives the order
 ├── build.sh             the build: downloads, checks, patches, configures, builds, relocates, signs ad-hoc, archives
-├── build.py             the Python half of build.sh: the lock, safe unpacking, the link check, runtime.json
+├── Builder.bx           the MatchBox half of build.sh: the lock, safe unpacking, the link check, runtime.json
+├── QmpSmoke.bx          boots a blank disk to UEFI with the app's arguments and checks QMP, the status port, 9p, the screen
+├── Tests.bx             the unit tests of the scripts (no download, no QEMU, no Mac)
+├── lib/                 what the scripts share: Options, Files, Bytes, Qmp, Detached (a program run in the background), Checks
+├── tests/               the unit test cases
 ├── qemu.entitlements    the hypervisor entitlement
-├── UPSTREAM.md          the Try Omarchy commit the patches come from, and its MIT license
-└── tests/qmp_smoke.py   boots a blank disk to UEFI with the app's arguments and checks QMP, the status port, 9p, the screen
+└── UPSTREAM.md          the Try Omarchy commit the patches come from, and its MIT license
+scripts/get-matchbox.sh  downloads the MatchBox snapshot build for this system and checks its SHA-256
 THIRD_PARTY_NOTICES.md   every component, its version and license, and how to get the sources
 ```
 
 ## Build
 
-On an Apple Silicon Mac with macOS 15 or newer and the Xcode command line tools:
+On an Apple Silicon Mac with macOS 15 or newer and the Xcode command line tools. The scripts run on [MatchBox](https://github.com/ortus-boxlang/matchbox) (`MATCHBOX`, else `matchbox` on the PATH); `scripts/get-matchbox.sh` downloads the build CI uses. QEMU's own build still needs the python3 of the command line tools.
 
 ```bash
 brew install ninja pkgconf    # build tools only, nothing from Homebrew ends up in the runtime
+scripts/get-matchbox.sh build/matchbox/matchbox
+export MATCHBOX=build/matchbox/matchbox
 runtime/build.sh              # writes dist/qemu/ and the archives; downloads are kept in build/downloads
 ```
 
@@ -90,9 +96,17 @@ On any system (Linux too), `runtime/build.sh --prepare-only` downloads and check
 
 ## Test
 
+The unit tests of the scripts, on any system:
+
+```bash
+"$MATCHBOX" runtime/Tests.bx
+```
+
+The smoke test:
+
 ```bash
 runtime=dist/qemu
-python3 -I runtime/tests/qmp_smoke.py --qemu $runtime/bin/qemu-system-aarch64 \
+"$MATCHBOX" runtime/QmpSmoke.bx --qemu $runtime/bin/qemu-system-aarch64 \
 	--code $runtime/share/qemu/edk2-aarch64-code.fd --vars $runtime/share/qemu/edk2-arm-vars.fd \
 	--accelerator hvf --display cocoa
 ```
@@ -107,7 +121,7 @@ Checked on Linux so far: the test passes in about 11 seconds under TCG with QEMU
 
 | Job | What it proves |
 | --- | --- |
-| Linux | The scripts parse (`bash -n`, shellcheck, Python), no em dash crept in, every pinned input downloads with the right SHA-256, every patch applies to QEMU 11.1.4 without fuzz, and a blank disk boots to UEFI with the app's arguments (Ubuntu's QEMU, our firmware, TCG) |
+| Linux | The scripts parse (`bash -n`, shellcheck), no em dash crept in, the unit tests pass, every pinned input downloads with the right SHA-256, every patch applies to QEMU 11.1.4 without fuzz, and a blank disk boots to UEFI with the app's arguments (Ubuntu's QEMU, our firmware, TCG) |
 | macOS (`macos-latest`, Apple Silicon) | `build.sh` builds; `-accel help` lists `hvf` and `tcg`, `-display help` lists `cocoa`, `virtio-9p-pci` and user networking are there; `otool -L` shows no library outside the runtime and the system; the ad-hoc signature with the hypervisor entitlement verifies; the archive matches its `.sha-256` and runs on its own; a blank disk boots to UEFI under TCG with no window. A second boot with the Cocoa window may fail (hosted runners are not known to allow it) and does not fail the job. The archive, its `.sha-256` and `runtime.json` are uploaded as an artifact, the source archive as another (kept 7 days) |
 
 What CI does not prove: **HVF.** GitHub's Apple Silicon runners have no nested virtualization, so `-accel hvf` cannot start there. HVF, the Cocoa window, the shared folder as the guest user, App Nap and host sleep are checked by hand on a real Mac before each release (below), or later on a self-hosted Apple Silicon runner.
@@ -118,15 +132,25 @@ This repository signs ad-hoc: `build.sh` signs each library, then QEMU with `qem
 
 Developer ID signing and notarization happen in the app's CI, not here: it unpacks the runtime into the app's resources, signs each library and then QEMU with `--options runtime --timestamp --entitlements qemu.entitlements` and the Ortus Developer ID, inside out, and Tauri then signs and notarizes the whole app. The release build has no `com.apple.security.cs.allow-jit`, so TCG does not work under the hardened runtime; the app always uses HVF on macOS.
 
-## Releases (planned)
+## Releases
 
-Each release is the archive, its `.sha-256`, the `runtime.json` copy, a signature and the source archive, at:
+The same flow as BxOS. `runtime/VERSION` holds the base version, and `scripts/release.sh` (tested by `scripts/release-test.sh`) does the rest.
+
+| Push to | Version | Publishes |
+|---|---|---|
+| `development` | `X.Y.Z-snapshot+BUILD` | S3 `beta` and the rolling GitHub release `snapshot`, both replaced by the next snapshot |
+| `main` | `X.Y.Z` | S3 `stable`, tag `vX.Y.Z` and its GitHub release. Then development moves to the next minor |
+
+Pull requests only build and test. A patch release is a manual edit of `runtime/VERSION` on development before merging to main. `runtime/build.sh --version X.Y.Z[-snapshot] --build FILE` is what CI runs; `FILE` (from `scripts/release.sh metadata --json`) stamps `runtime.json` with the build version, number, date, commit and channel.
+
+Each release is the archive, its `.sha-256`, the `runtime.json` copy and the source archive. On S3:
 
 ```text
-https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/VERSION/
+https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/VERSION/   the files (X.Y.Z-snapshot or X.Y.Z)
+https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/latest.json  {beta, stable}: version, build, url, sha256, size, source, manifest
 ```
 
-The app pins one runtime version in its `runtime.lock.json`, so a runtime change reaches people with the next app release.
+The app follows `beta` on its development branch and pins an exact `stable` version for its releases (its `runtime.lock.json`).
 
 Before each release, on an Apple Silicon Mac (by hand, until a self-hosted runner does it):
 
@@ -135,13 +159,13 @@ Before each release, on an Apple Silicon Mac (by hand, until a self-hosted runne
 3. A file written in the shared folder by the guest user, and read back on the Mac.
 4. With the window hidden or covered, the guest keeps its speed (App Nap); QMP `stop` and `cont` around host sleep.
 
-Plan: version 0.1.0 is checked on a Mac and released by a workflow on a tag; then `--disable-download` with the Python wheels and dtc vendored, as Try Omarchy does; then the 3D runtime from Try Omarchy's full build (VirGL, ANGLE, libepoxy, the Cocoa OpenGL and input patches, SDL audio, the libslirp patches), keeping TCG for CI.
+Plan: version 0.1.0 is checked on a Mac before its release from main; then `--disable-download` with the Python wheels and dtc vendored, as Try Omarchy does; then the 3D runtime from Try Omarchy's full build (VirGL, ANGLE, libepoxy, the Cocoa OpenGL and input patches, SDL audio, the libslirp patches), keeping TCG for CI.
 
 ## Starting point
 
 The runtime starts from [Try Omarchy](https://github.com/omacom/try-omarchy) (MIT): the six patches come from its `macos/patches/`, and the way the bottles are pinned, unpacked and relocated follows its `macos/` build scripts. `runtime/UPSTREAM.md` names the commit and keeps its license. We follow their updates and send fixes upstream.
 
-The library pins differ from Try Omarchy's on purpose: its libslirp 4.9.7 bottle was linked against GLib with compatibility version 9001 while its pinned GLib 2.88.3 has 8801, and Try Omarchy builds its own libslirp instead. Here all five bottles are Homebrew's current `arm64_sequoia` set (2026-12-24), linked against each other, and `build.py check-links` fails the build when a library needs a newer compatibility version than the one staged.
+The library pins differ from Try Omarchy's on purpose: its libslirp 4.9.7 bottle was linked against GLib with compatibility version 9001 while its pinned GLib 2.88.3 has 8801, and Try Omarchy builds its own libslirp instead. Here all five bottles are Homebrew's current `arm64_sequoia` set (2026-12-24), linked against each other, and `Builder.bx check-links` fails the build when a library needs a newer compatibility version than the one staged.
 
 ## Licenses
 

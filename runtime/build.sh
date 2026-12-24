@@ -3,7 +3,7 @@
 # HVF and TCG accelerators, the Cocoa display (no OpenGL), user networking (libslirp) and virtio-9p, linked against
 # checksum-pinned Homebrew bottles of glib, libintl, pcre2, pixman and libslirp (sources.lock.json).
 #
-#   runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source]
+#   runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source] [--version VERSION] [--build FILE]
 #
 # Writes to --output (default dist):
 #   qemu/                                                     the folder the app bundles as Contents/Resources/qemu
@@ -23,9 +23,11 @@
 # --prepare-only downloads and checks every input, unpacks QEMU and applies the patches, then stops. It runs on Linux too (CI
 # uses it to prove that the pins and the patches still hold). --downloads keeps the downloads between runs (default
 # WORK/downloads); a file there is used only when its SHA-256 matches the lock. --no-source skips the source archive.
+# --version is X.Y.Z or X.Y.Z-snapshot (default: runtime/VERSION); --build FILE (scripts/release.sh metadata --json) stamps runtime.json.
 #
-# The full build needs an Apple Silicon Mac with macOS 15 or newer, the Xcode command line tools, python3, ninja and
-# pkg-config (Homebrew: brew install ninja pkgconf).
+# Needs MatchBox for the lock, safe unpacking, the link check and runtime.json (runtime/Builder.bx): MATCHBOX, else matchbox on the
+# PATH (scripts/get-matchbox.sh downloads the build CI uses), and jq. The full build also needs an Apple Silicon Mac with macOS 15
+# or newer, the Xcode command line tools, python3 (QEMU's configure and meson), ninja and pkg-config (Homebrew: brew install ninja pkgconf).
 set -euo pipefail
 
 runtime_folder="$(cd "$(dirname "$0")" && pwd -P)"
@@ -35,7 +37,9 @@ work="$repository/build"
 downloads=""
 prepare_only="no"
 source_archive="yes"
-usage() { echo "usage: runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source]" >&2; exit 2; }
+version=""
+build_stamp=""
+usage() { echo "usage: runtime/build.sh [--output DIRECTORY] [--work DIRECTORY] [--downloads DIRECTORY] [--prepare-only] [--no-source] [--version VERSION] [--build FILE]" >&2; exit 2; }
 while (($#)); do
 	case "$1" in
 		--output) [[ $# -ge 2 ]] || usage; output="$2"; shift 2 ;;
@@ -43,6 +47,8 @@ while (($#)); do
 		--downloads) [[ $# -ge 2 ]] || usage; downloads="$2"; shift 2 ;;
 		--prepare-only) prepare_only="yes"; shift ;;
 		--no-source) source_archive="no"; shift ;;
+		--version) [[ $# -ge 2 ]] || usage; version="$2"; shift 2 ;;
+		--build) [[ $# -ge 2 ]] || usage; build_stamp="$2"; shift 2 ;;
 		*) usage ;;
 	esac
 done
@@ -58,18 +64,24 @@ die() { echo "[build] error: $*" >&2; exit 1; }
 sha256() {
 	if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
-helper() { python3 -I "$runtime_folder/build.py" "$@"; }
+matchbox="${MATCHBOX:-matchbox}"
+helper() { "$matchbox" "$runtime_folder/Builder.bx" "$@"; }
 
 lock="$runtime_folder/sources.lock.json"
 patches="$runtime_folder/patches"
-version="$(tr -d '[:space:]' < "$runtime_folder/VERSION")"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "runtime/VERSION is not MAJOR.MINOR.PATCH: $version"
+[[ -n "$version" ]] || version="$(tr -d '[:space:]' < "$runtime_folder/VERSION")"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-snapshot)?$ ]] || die "the version is not MAJOR.MINOR.PATCH[-snapshot]: $version"
+if [[ -n "$build_stamp" ]]; then
+	[[ -f "$build_stamp" ]] || die "no build stamp at $build_stamp"
+	build_stamp="$(cd "$(dirname "$build_stamp")" && pwd)/$(basename "$build_stamp")"
+fi
 name="bxos-try-runtime-macos-arm64-$version"
 
-for tool in curl tar patch python3 bunzip2; do
-	command -v "$tool" >/dev/null || die "missing tool: $tool"
+for tool in curl tar patch bunzip2 jq "$matchbox"; do
+	command -v "$tool" >/dev/null || die "missing tool: $tool (MatchBox: set MATCHBOX, or run scripts/get-matchbox.sh)"
 done
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "python3 must be 3.9 or newer"
+# a relative MATCHBOX keeps working after a cd
+[[ "$matchbox" != */* ]] || matchbox="$(cd "$(dirname "$matchbox")" && pwd -P)/$(basename "$matchbox")"
 
 qemu_version="$(helper value "$lock" qemu.version)"
 qemu_file="$(helper value "$lock" qemu.file)"
@@ -89,7 +101,7 @@ download() { # file url sha256 formula
 	if [[ -n "$formula" ]]; then
 		token="$(curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --get \
 			--data-urlencode 'service=ghcr.io' --data-urlencode "scope=repository:homebrew/core/$formula:pull" \
-			'https://ghcr.io/token' | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["token"])')" ||
+			'https://ghcr.io/token' | jq -er .token)" ||
 			die "no registry token for $formula"
 		curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 \
 			--header "Authorization: Bearer $token" --output "$target.partial" "$url" || die "could not download $file"
@@ -134,7 +146,7 @@ if [[ "$prepare_only" == "yes" ]]; then
 fi
 
 [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]] || die "the build needs an Apple Silicon Mac (use --prepare-only elsewhere)"
-for tool in install_name_tool otool codesign file pkg-config ninja shasum git; do
+for tool in install_name_tool otool codesign file pkg-config ninja shasum git python3; do
 	command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 
@@ -275,7 +287,7 @@ otool -l "$program" | awk '$1 == "minos" { print $2 }' | grep -qx "$minimum_maco
 
 commit="$(git -C "$repository" rev-parse HEAD 2>/dev/null || echo unknown)"
 if [[ "$commit" != unknown && -n "$(git -C "$repository" status --porcelain 2>/dev/null)" ]]; then commit="$commit-dirty"; fi
-helper runtime-json --lock "$lock" --runtime "$staged" --version "$version" --patches "$patches" --commit "$commit"
+helper runtime-json --lock "$lock" --runtime "$staged" --version "$version" --patches "$patches" --commit "$commit" ${build_stamp:+--build "$build_stamp"}
 
 log "archive"
 rm -f "$output/$name.tar.gz" "$output/$name.tar.gz.sha-256" "$output/$name.json"
@@ -294,7 +306,7 @@ if [[ "$source_archive" == "yes" ]]; then
 	done < <(helper downloads "$lock")
 	tar -C "$source/subprojects" -czf "$corresponding/downloads/dtc-$dtc_commit.tar.gz" --exclude .git dtc
 	cp -R "$runtime_folder" "$corresponding/repository/runtime"
-	find "$corresponding/repository" -name __pycache__ -type d -prune -exec rm -rf {} +
+	cp -R "$repository/scripts" "$corresponding/repository/scripts"
 	cp "$repository/README.md" "$repository/THIRD_PARTY_NOTICES.md" "$repository/LICENSE" "$corresponding/repository/"
 	rm -f "$output/$name-source.tar" "$output/$name-source.tar.sha-256"
 	COPYFILE_DISABLE=1 tar -C "$work/corresponding" -cf "$output/$name-source.tar" "$name-source"

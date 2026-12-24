@@ -1,0 +1,98 @@
+/**
+ * The command line of a runtime script: positional words, `--name value` options and `--flag` switches.
+ *
+ * The caller names every option it takes, so a misspelled option fails instead of being ignored.
+ */
+class {
+
+	/** The words that are not options, in order. */
+	property name="positionals" type="array";
+
+	/** The options given, by name: a string for a value option, true for a flag. */
+	property name="values" type="struct";
+
+	/**
+	 * Parses the raw command line words.
+	 *
+	 * @words The words after the script name, as `main( args )` receives them.
+	 * @valueOptions The names (without dashes) of the options that take a value.
+	 * @flagOptions The names (without dashes) of the options that take none.
+	 * @return This object.
+	 * @throws OptionsError for an unknown option or a value option with no value.
+	 */
+	function init( required array words, array valueOptions = [], array flagOptions = [] ) {
+		variables.positionals = [];
+		variables.values = {};
+		var index = 1;
+		while ( index <= words.len() ) {
+			var word = words[ index ];
+			if ( !word.startsWith( "--" ) ) {
+				variables.positionals.append( word );
+				index++;
+				continue;
+			}
+			var optionName = word.mid( 3, word.len() - 2 );
+			if ( flagOptions.findNoCase( optionName ) ) {
+				variables.values[ optionName ] = true;
+				index++;
+				continue;
+			}
+			if ( !valueOptions.findNoCase( optionName ) ) {
+				throw( type = "OptionsError", message = "unknown option: #word#" );
+			}
+			if ( index == words.len() ) {
+				throw( type = "OptionsError", message = "#word# needs a value" );
+			}
+			variables.values[ optionName ] = words[ index + 1 ];
+			index += 2;
+		}
+		return this;
+	}
+
+	/**
+	 * The positional word at a place, or a default.
+	 *
+	 * @position The place, counted from 1.
+	 * @defaultValue What to return when there are fewer words.
+	 * @return The word or the default.
+	 */
+	string function positional( required numeric position, string defaultValue = "" ) {
+		return position <= variables.positionals.len() ? variables.positionals[ position ] : defaultValue;
+	}
+
+	/**
+	 * The value of an option, or a default when it was not given.
+	 *
+	 * @optionName The option's name without dashes.
+	 * @defaultValue What to return when it was not given.
+	 * @return The value or the default.
+	 */
+	any function get( required string optionName, any defaultValue = "" ) {
+		return variables.values.keyExists( optionName ) ? variables.values[ optionName ] : defaultValue;
+	}
+
+	/**
+	 * Whether an option or flag was given.
+	 *
+	 * @optionName The option's name without dashes.
+	 * @return True when it was given.
+	 */
+	boolean function has( required string optionName ) {
+		return variables.values.keyExists( optionName );
+	}
+
+	/**
+	 * The value of an option that must be given.
+	 *
+	 * @optionName The option's name without dashes.
+	 * @return The value.
+	 * @throws OptionsError when it was not given.
+	 */
+	string function require( required string optionName ) {
+		if ( !has( optionName ) ) {
+			throw( type = "OptionsError", message = "--#optionName# is required" );
+		}
+		return variables.values[ optionName ];
+	}
+
+}

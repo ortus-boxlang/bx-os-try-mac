@@ -1,0 +1,271 @@
+/**
+ * Smoke test for the Try BxOS QEMU runtime: starts QEMU with the arguments the app's LaunchPlan uses on macOS, on a blank disk, and
+ * checks that
+ *
+ * - QMP answers and the machine is running,
+ * - the status port (a virtio-serial chardev on a Unix socket) accepts a connection,
+ * - the shared folder's virtio-9p device is there, with the app's mount tag,
+ * - UEFI writes its boot manager text on the serial log,
+ * - a screendump of the UEFI screen is not one flat color,
+ * - QEMU quits through QMP with exit status 0.
+ *
+ *	matchbox runtime/QmpSmoke.bx --qemu dist/qemu/bin/qemu-system-aarch64 \
+ *		--code dist/qemu/share/qemu/edk2-aarch64-code.fd --vars dist/qemu/share/qemu/edk2-arm-vars.fd \
+ *		[--accelerator tcg|hvf] [--display none|cocoa] [--output DIRECTORY] [--timeout SECONDS] [--cpus N] [--memory MIB] [--plain-share]
+ *
+ * Differences from the app, on purpose: the disk is blank (so UEFI stops in its boot manager), and the accelerator and display are
+ * arguments. CI uses --accelerator tcg (GitHub's Mac runners cannot run HVF) and --display none (no window needed); the app uses
+ * -accel hvf -cpu host and -display cocoa. --plain-share leaves out the guest_owner_uid and guest_owner_gid options, which only exist
+ * with patches/qemu-9p-guest-owner.patch, so a distribution's QEMU can run the test on Linux. QEMU starts in the background through
+ * sh, and writes its process id with -pidfile.
+ */
+class {
+
+	/** Text UEFI writes on the serial log. */
+	variables.UEFI_MARKERS = [ "UEFI Interactive Shell", "Shell>", "BdsDxe", "Press ESC in", "Start PXE over", "Boot0" ];
+
+	/** The file helpers. */
+	variables.files = new lib.Files();
+
+	/** The byte helpers. */
+	variables.bytes = new lib.Bytes();
+
+	/**
+	 * Runs the test and exits with 0 when it passes, 1 when it fails or 2 for a usage error.
+	 *
+	 * @args The command line words after the script name.
+	 */
+	function main( array args = [] ) {
+		try {
+			var options = settings( new lib.Options( args, [ "qemu", "code", "vars", "accelerator", "display", "output", "timeout", "cpus", "memory" ], [ "plain-share" ] ) );
+			cliExit( run( options ) );
+		} catch ( OptionsError error ) {
+			systemOutput( "QmpSmoke.bx: " & error.message, true, true );
+			cliExit( 2 );
+		}
+	}
+
+	/**
+	 * The test's settings from the command line, with every path absolute.
+	 *
+	 * @options The parsed command line.
+	 * @return A struct with qemu, code, vars, accelerator, display, output, timeout, cpus, memory and plainShare.
+	 * @throws OptionsError when a path is missing or a choice is unknown.
+	 */
+	struct function settings( required options ) {
+		var out = {
+			qemu : files.absolute( options.require( "qemu" ) ),
+			code : files.absolute( options.require( "code" ) ),
+			vars : files.absolute( options.require( "vars" ) ),
+			accelerator : options.get( "accelerator", "tcg" ),
+			display : options.get( "display", "none" ),
+			output : files.absolute( options.get( "output", "smoke-output" ) ),
+			timeout : val( options.get( "timeout", 300 ) ),
+			cpus : val( options.get( "cpus", 2 ) ),
+			memory : val( options.get( "memory", 2048 ) ),
+			plainShare : options.has( "plain-share" )
+		};
+		if ( ![ "tcg", "hvf" ].findNoCase( out.accelerator ) ) {
+			throw( type = "OptionsError", message = "--accelerator is tcg or hvf" );
+		}
+		return out;
+	}
+
+	/**
+	 * A value inside a QEMU option list: QEMU reads a doubled comma as a comma (as bxtryapp.util.Qemu.optionValue).
+	 *
+	 * @value The value.
+	 * @return The escaped value.
+	 */
+	string function optionValue( required string value ) {
+		return value.replace( ",", ",,", "all" );
+	}
+
+	/**
+	 * The app's macOS arguments (bxtryapp.models.LaunchPlan with bxtryapp.util.Qemu), with the accelerator and display passed in.
+	 *
+	 * @settings The test's settings.
+	 * @work The folder of the disk, the variables copy, the sockets and the serial log.
+	 * @share The shared folder.
+	 * @return The program and its arguments.
+	 */
+	array function launchArguments( required struct settings, required string work, required string share ) {
+		var shareDevice = "local,id=hs0,path=" & optionValue( share ) & ",security_model=none,multidevs=remap";
+		if ( !settings.plainShare ) {
+			shareDevice &= ",guest_owner_uid=1000,guest_owner_gid=1000";
+		}
+		var command = [ settings.qemu, "-name", "Try BxOS", "-machine", "virt,gic-version=3" ];
+		command.append( settings.accelerator == "hvf" ? [ "-accel", "hvf", "-cpu", "host" ] : [ "-accel", "tcg,thread=multi", "-cpu", "max" ], true );
+		command.append( [
+			"-smp", settings.cpus, "-m", settings.memory,
+			"-drive", "if=pflash,format=raw,readonly=on,file=" & optionValue( settings.code ),
+			"-drive", "if=pflash,format=raw,file=" & optionValue( work & "/vars.fd" ),
+			"-drive", "file=" & optionValue( work & "/disk.img" ) & ",format=raw,if=virtio,discard=unmap",
+			"-device", "virtio-gpu-pci", "-display", settings.display,
+			"-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd",
+			"-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0,romfile=",
+			"-device", "virtio-serial-pci",
+			"-chardev", "socket,id=trystatus,path=" & optionValue( work & "/status.sock" ) & ",server=on,wait=off",
+			"-device", "virtserialport,chardev=trystatus,name=io.bxos.try.status",
+			"-qmp", "unix:" & optionValue( work & "/qmp.sock" ) & ",server=on,wait=off",
+			"-smbios", "type=11,value=io.systemd.credential:bxostry.host=macos",
+			"-fsdev", shareDevice,
+			"-device", "virtio-9p-pci,fsdev=hs0,mount_tag=bxostry.share,romfile=",
+			"-serial", "file:" & work & "/serial.log"
+		], true );
+		return command;
+	}
+
+	/**
+	 * Whether `info qtree` shows the shared folder's device with the app's mount tag.
+	 *
+	 * @tree The output of info qtree.
+	 * @return True when the virtio-9p-pci device, its mount tag and its fsdev are there.
+	 */
+	boolean function hasShare( required string tree ) {
+		return tree.find( "virtio-9p-pci" ) && tree.find( 'mount_tag = "bxostry.share"' ) && tree.find( 'fsdev = "hs0"' );
+	}
+
+	/**
+	 * Makes the work folder: a short path under /tmp (a Unix socket path has room for about 104 bytes on macOS), with the shared
+	 * folder, a 1 GiB blank disk and a copy of the variables template (the app copies it the same way).
+	 *
+	 * @settings The test's settings.
+	 * @return The folder.
+	 * @throws SmokeError when the disk cannot be made.
+	 */
+	string function makeWork( required struct settings ) {
+		var work = "/tmp/bxostry-smoke-" & lCase( createUUID().left( 8 ) );
+		directoryCreate( work & "/share", true );
+		// a sparse file: dd seeks past the end and writes nothing (macOS has no truncate)
+		var result = systemExecute( name = "dd", arguments = [ "if=/dev/zero", "of=" & work & "/disk.img", "bs=1", "count=0", "seek=1073741824" ], timeout = 30 );
+		if ( result.exitCode != 0 ) {
+			throw( type = "SmokeError", message = "dd could not make the disk: #result.error#" );
+		}
+		fileCopy( settings.vars, work & "/vars.fd" );
+		return work;
+	}
+
+	/**
+	 * Runs the checks against a started QEMU.
+	 *
+	 * @settings The test's settings.
+	 * @process The started QEMU (a lib.Detached).
+	 * @work The work folder.
+	 * @throws SmokeError for the first check that fails.
+	 */
+	void function check( required struct settings, required process, required string work ) {
+		var qmp = new lib.Qmp( { path : work & "/qmp.sock" }, getTickCount() + 30000, () => process.isAlive() );
+		try {
+			qmp.run( "qmp_capabilities" );
+			var version = qmp.run( "query-version" ).qemu;
+			systemOutput( "ok   QMP greeting, QEMU #version.major#.#version.minor#.#version.micro#", true );
+			var status = qmp.run( "query-status" );
+			if ( status.status != "running" ) {
+				throw( type = "SmokeError", message = "the machine is #status.status#, not running" );
+			}
+			systemOutput( "ok   query-status: running", true );
+
+			var chardevs = qmp.run( "query-chardev" ).map( ( chardev ) => chardev.label );
+			if ( !arrayFind( chardevs, "trystatus" ) ) {
+				throw( type = "SmokeError", message = "no trystatus chardev in #chardevs.toList( ", " )#" );
+			}
+			var statusPort = socketNew( "unix", { timeout : 10000 } );
+			statusPort.connect( work & "/status.sock" );
+			statusPort.close();
+			systemOutput( "ok   the status port socket accepts a connection", true );
+
+			if ( !hasShare( qmp.run( "human-monitor-command", { "command-line" : "info qtree" } ) ) ) {
+				throw( type = "SmokeError", message = "no virtio-9p-pci device with mount_tag bxostry.share and fsdev hs0 in info qtree" );
+			}
+			systemOutput( "ok   virtio-9p-pci with mount_tag bxostry.share", true );
+
+			var deadline = getTickCount() + settings.timeout * 1000;
+			var seen = "";
+			while ( !seen.len() ) {
+				if ( !process.isAlive() ) {
+					throw( type = "SmokeError", message = "QEMU exited with #process.exitCode()#" );
+				}
+				if ( getTickCount() > deadline ) {
+					throw( type = "SmokeError", message = "no UEFI text on the serial log within #settings.timeout# seconds" );
+				}
+				var serial = bytes.hexOf( work & "/serial.log" );
+				for ( var marker in UEFI_MARKERS ) {
+					if ( bytes.containsHex( serial, marker ) ) {
+						seen = marker;
+						break;
+					}
+				}
+				sleep( 1000 );
+			}
+			systemOutput( "ok   UEFI on the serial log: #seen#", true );
+
+			// the boot manager draws its screen around the time it writes to the serial port; give it a moment
+			var screen = settings.output & "/uefi.ppm";
+			var drawn = false;
+			for ( var attempt = 1; attempt <= 10 && !drawn; attempt++ ) {
+				sleep( 2000 );
+				qmp.run( "screendump", { filename : screen } );
+				sleep( 500 );
+				drawn = fileExists( screen ) && !bytes.ppmIsFlat( screen );
+			}
+			if ( !drawn ) {
+				throw( type = "SmokeError", message = "the screendump is one flat color: #screen#" );
+			}
+			systemOutput( "ok   the screendump is not flat: #screen#", true );
+
+			qmp.quit();
+		} finally {
+			qmp.close();
+		}
+		var code = process.waitFor( 30000 );
+		if ( code == -1 ) {
+			throw( type = "SmokeError", message = "QEMU did not exit within 30 seconds of quit" );
+		}
+		if ( code != 0 ) {
+			throw( type = "SmokeError", message = "QEMU exited with #code# after quit" );
+		}
+		systemOutput( "ok   QEMU quit through QMP, exit status 0", true );
+	}
+
+	/**
+	 * Starts QEMU, runs the checks, and keeps the logs in the output folder.
+	 *
+	 * @settings The test's settings.
+	 * @return 0 when every check passed, else 1.
+	 */
+	numeric function run( required struct settings ) {
+		directoryCreate( settings.output, true );
+		var work = makeWork( settings );
+		var command = launchArguments( settings, work, work & "/share" );
+		command.append( [ "-pidfile", work & "/qemu.pid" ], true );
+		systemOutput( "+ " & command.toList( " " ), true );
+		var failure = "";
+		var process = javaCast( "null", "" );
+		try {
+			process = new lib.Detached( work, command, "qemu.log", "qemu.pid" );
+			check( settings, process, work );
+		} catch ( any error ) {
+			failure = error.message;
+		} finally {
+			if ( !isNull( process ) && process.isAlive() ) {
+				process.kill();
+				process.waitFor( 10000 );
+			}
+			for ( var name in [ "serial.log", "qemu.log" ] ) {
+				if ( fileExists( work & "/" & name ) ) {
+					fileCopy( work & "/" & name, settings.output & "/" & name );
+				}
+			}
+			directoryDelete( work, true );
+		}
+		if ( failure.len() ) {
+			systemOutput( "FAIL " & failure, true );
+			systemOutput( bytes.tail( settings.output & "/qemu.log", 4000 ), true );
+			return 1;
+		}
+		systemOutput( "PASS", true );
+		return 0;
+	}
+
+}

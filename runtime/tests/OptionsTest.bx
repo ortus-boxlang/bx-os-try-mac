@@ -1,0 +1,22 @@
+/**
+ * Tests lib.Options.
+ */
+class {
+
+	/**
+	 * Runs the checks.
+	 *
+	 * @checks The run's lib.Checks.
+	 */
+	void function run( required checks ) {
+		var options = new lib.Options( [ "assemble", "--lock", "a.json", "--source", "extra" ], [ "lock" ], [ "source" ] );
+		checks.check( options.positional( 1 ) == "assemble" && options.positional( 2 ) == "extra", "positionals in order" );
+		checks.check( options.get( "lock" ) == "a.json", "a value option" );
+		checks.check( options.has( "source" ) && options.get( "source" ) == true, "a flag" );
+		checks.check( options.get( "missing", "fallback" ) == "fallback", "a default" );
+		checks.throws( () => new lib.Options( [ "--nope" ], [ "lock" ] ), "OptionsError", "an unknown option fails" );
+		checks.throws( () => new lib.Options( [ "--lock" ], [ "lock" ] ), "OptionsError", "a value option without a value fails" );
+		checks.throws( () => options.require( "version" ), "OptionsError", "a missing required option fails" );
+	}
+
+}

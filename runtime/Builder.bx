@@ -1,0 +1,617 @@
+/**
+ * The MatchBox half of runtime/build.sh: reads the lock, unpacks archives safely, checks the links of the staged Mach-O files
+ * and writes runtime.json.
+ *
+ *	matchbox runtime/Builder.bx downloads LOCK
+ *		one line per download: FILE, URL, SHA256, FORMULA (FORMULA is set for Homebrew bottles, which need a token)
+ *	matchbox runtime/Builder.bx value LOCK KEY[.KEY...]
+ *		one value of the lock, such as qemu.version
+ *	matchbox runtime/Builder.bx bottles LOCK
+ *		one line per bottle: FORMULA, VERSION, ROOT, FILE, LIBRARIES, LICENSE_FILES, PKG_CONFIG, SOURCE_FILE,
+ *		SOURCE_LICENSE_FILES (lists separated by spaces; PKG_CONFIG is NAME=VERSION pairs)
+ *	Fields are separated by the ASCII unit separator (0x1f), so that empty fields survive the shell's read.
+ *	matchbox runtime/Builder.bx extract ARCHIVE DIRECTORY ROOT
+ *		unpacks a tar archive into DIRECTORY/ROOT after checking that everything in it is under ROOT, that no link leaves ROOT
+ *		and that it holds no device, fifo or socket
+ *	matchbox runtime/Builder.bx check-links RUNTIME [--tool otool|llvm-objdump]
+ *		checks that every Mach-O file under RUNTIME loads only system libraries and @rpath/NAME libraries staged in
+ *		RUNTIME/lib, with a compatibility version the staged library satisfies
+ *	matchbox runtime/Builder.bx runtime-json --lock LOCK --runtime DIRECTORY --version VERSION --patches DIRECTORY --commit COMMIT [--build FILE]
+ *		writes DIRECTORY/runtime.json: versions, patches, the source commit and the SHA-256 of every file
+ *
+ * The archives are untrusted until build.sh has checked their SHA-256. extract unpacks into a scratch folder first (MatchBox's tar
+ * unpacking never writes outside it), checks what came out, and only then moves ROOT into DIRECTORY. It uses find and readlink,
+ * which macOS and Linux both have.
+ */
+class {
+
+	/** The archive and runtime name. */
+	variables.NAME = "bxos-try-runtime-macos-arm64";
+
+	/** System libraries QEMU may load from the system itself. */
+	variables.SYSTEM_PREFIXES = [ "/usr/lib/", "/System/Library/" ];
+
+	/** The first bytes of a Mach-O file (thin 64-bit either way round, or universal). */
+	variables.MACHO_MAGIC = [ "cffaedfe", "feedfacf", "cafebabe", "bebafeca" ];
+
+	/** The file helpers. */
+	variables.files = new lib.Files();
+
+	/**
+	 * Runs a subcommand and exits with 0, 1 for a failure or 2 for a usage error.
+	 *
+	 * @args The command line words after the script name.
+	 */
+	function main( array args = [] ) {
+		try {
+			var options = new lib.Options( args, [ "tool", "lock", "runtime", "version", "patches", "commit", "build" ] );
+			switch ( options.positional( 1 ) ) {
+				case "downloads":
+					printRows( downloads( readJson( options.positional( 2 ) ) ) );
+					break;
+				case "value":
+					systemOutput( value( readJson( options.positional( 2 ) ), options.positional( 3 ) ), true );
+					break;
+				case "bottles":
+					printRows( bottles( readJson( options.positional( 2 ) ) ) );
+					break;
+				case "extract":
+					extractArchive( options.positional( 2 ), options.positional( 3 ), options.positional( 4 ) );
+					break;
+				case "check-links":
+					checkLinks( options.positional( 2 ), options.get( "tool", "otool" ) );
+					break;
+				case "runtime-json":
+					runtimeJson( options );
+					break;
+				default:
+					throw( type = "OptionsError", message = "usage: Builder.bx downloads|value|bottles|extract|check-links|runtime-json ..." );
+			}
+		} catch ( OptionsError error ) {
+			systemOutput( "Builder.bx: " & error.message, true, true );
+			cliExit( 2 );
+		} catch ( BuildError error ) {
+			systemOutput( "Builder.bx: " & error.message, true, true );
+			cliExit( 1 );
+		}
+	}
+
+	/**
+	 * Fails the run.
+	 *
+	 * @message What went wrong.
+	 * @throws BuildError always.
+	 */
+	function fail( required string message ) {
+		throw( type = "BuildError", message = message );
+	}
+
+	/**
+	 * Reads a JSON file.
+	 *
+	 * @path The file.
+	 * @return The parsed value.
+	 * @throws BuildError when the file is missing.
+	 */
+	any function readJson( required string path ) {
+		if ( !fileExists( path ) ) {
+			fail( "missing file: #path#" );
+		}
+		return jsonDeserialize( fileRead( path ) );
+	}
+
+	/**
+	 * Prints rows with their fields separated by the unit separator.
+	 *
+	 * @rows Arrays of strings.
+	 */
+	void function printRows( required array rows ) {
+		for ( var row in rows ) {
+			systemOutput( row.toList( chr( 31 ) ), true );
+		}
+	}
+
+	/**
+	 * Every download: the QEMU tarball, then the bottles, then the bottles' sources.
+	 *
+	 * @lock The parsed lock.
+	 * @return Rows of file, URL, SHA-256 and formula (empty but for bottles).
+	 * @throws BuildError for a bad file name, checksum or URL.
+	 */
+	array function downloads( required struct lock ) {
+		var rows = [ [ lock.qemu.file, lock.qemu.url, lock.qemu.sha256, "" ] ];
+		for ( var bottle in lock.bottles ) {
+			rows.append( [ bottle.file, bottle.url, bottle.sha256, bottle.formula ] );
+		}
+		for ( var bottle in lock.bottles ) {
+			rows.append( [ bottle.source.file, bottle.source.url, bottle.source.sha256, "" ] );
+		}
+		for ( var row in rows ) {
+			if ( !reFind( "^[A-Za-z0-9._+-]+$", row[ 1 ] ) || !reFind( "^[0-9a-f]{64}$", row[ 3 ] ) ) {
+				fail( "bad file name or SHA-256 in the lock: " & row.toList( " " ) );
+			}
+			if ( !row[ 2 ].startsWith( "https://" ) ) {
+				fail( "not an https URL in the lock: #row[ 2 ]#" );
+			}
+		}
+		return rows;
+	}
+
+	/**
+	 * One value of the lock.
+	 *
+	 * @lock The parsed lock.
+	 * @path The keys, separated by dots, such as qemu.version.
+	 * @return The value.
+	 * @throws BuildError when a key is missing.
+	 */
+	string function value( required struct lock, required string path ) {
+		var current = lock;
+		for ( var key in path.listToArray( "." ) ) {
+			if ( !isStruct( current ) || !current.keyExists( key ) ) {
+				fail( "the lock has no #path#" );
+			}
+			current = current[ key ];
+		}
+		return current;
+	}
+
+	/**
+	 * One row per bottle, for build.sh.
+	 *
+	 * @lock The parsed lock.
+	 * @return Rows of formula, version, root, file, libraries, license files, pkg-config pairs, source file and source license files.
+	 * @throws BuildError for a bad formula name.
+	 */
+	array function bottles( required struct lock ) {
+		return lock.bottles.map( ( bottle ) => {
+			if ( !reFind( "^[a-z0-9][a-z0-9-]*$", bottle.formula ) ) {
+				fail( "bad formula name: #bottle.formula#" );
+			}
+			var names = bottle.pkgConfig.keyArray();
+			names.sort( "text" );
+			return [
+				bottle.formula,
+				bottle.version,
+				bottle.root,
+				bottle.file,
+				bottle.libraries.toList( " " ),
+				bottle.licenseFiles.toList( " " ),
+				names.map( ( name ) => name & "=" & bottle.pkgConfig[ name ] ).toList( " " ),
+				bottle.source.file,
+				( bottle.source.licenseFiles ?: [] ).toList( " " )
+			];
+		} );
+	}
+
+	/**
+	 * A relative archive path with `.` parts and leading `./` removed and `..` parts applied.
+	 *
+	 * @name The path.
+	 * @return The normal path.
+	 * @throws BuildError for an empty or absolute path, or one that leaves the top.
+	 */
+	string function safeName( required string name ) {
+		if ( !name.len() || name.startsWith( "/" ) ) {
+			fail( "unsafe archive path: #name#" );
+		}
+		var parts = [];
+		for ( var part in name.listToArray( "/" ) ) {
+			if ( part == "." ) {
+				continue;
+			}
+			if ( part == ".." ) {
+				if ( parts.isEmpty() ) {
+					fail( "unsafe archive path: #name#" );
+				}
+				parts.deleteAt( parts.len() );
+				continue;
+			}
+			parts.append( part );
+		}
+		if ( parts.isEmpty() ) {
+			fail( "unsafe archive path: #name#" );
+		}
+		return parts.toList( "/" );
+	}
+
+	/**
+	 * Whether a normal path is ROOT or inside it.
+	 *
+	 * @path The path.
+	 * @root The root.
+	 * @return True when it is.
+	 */
+	boolean function isUnder( required string path, required string root ) {
+		return path == root || path.startsWith( root & "/" );
+	}
+
+	/**
+	 * The paths below a folder that find matches, relative to it.
+	 *
+	 * @folder The folder.
+	 * @findArguments The find tests, such as [ "-type", "l" ].
+	 * @return The relative paths, sorted.
+	 * @throws BuildError when find fails.
+	 */
+	array function findBelow( required string folder, array findArguments = [] ) {
+		var words = [ folder, "-mindepth", "1" ];
+		words.append( findArguments, true );
+		var result = systemExecute( name = "find", arguments = words, timeout = 300 );
+		if ( result.exitCode != 0 ) {
+			fail( "find failed in #folder#: #result.error#" );
+		}
+		var out = result.output.listToArray( chr( 10 ) ).map( ( path ) => path.mid( folder.len() + 2, path.len() - folder.len() - 1 ) );
+		out.sort( "text" );
+		return out;
+	}
+
+	/**
+	 * Checks what an archive unpacked to: everything is ROOT, inside it or a folder above it, links stay inside ROOT, and there
+	 * are no devices, fifos or sockets.
+	 *
+	 * @folder The scratch folder the archive was unpacked into.
+	 * @root The normal ROOT.
+	 * @archive The archive's path, for messages.
+	 * @throws BuildError for the first problem found.
+	 */
+	void function checkUnpacked( required string folder, required string root, required string archive ) {
+		var above = [];
+		var parts = root.listToArray( "/" );
+		for ( var index = 1; index < parts.len(); index++ ) {
+			above.append( parts.slice( 1, index ).toList( "/" ) );
+		}
+		for ( var path in findBelow( folder ) ) {
+			if ( !isUnder( path, root ) && !arrayFind( above, path ) ) {
+				fail( "#archive#: member outside #root#: #path#" );
+			}
+		}
+		for ( var path in above ) {
+			if ( directoryExists( folder & "/" & path ) && !findBelow( folder & "/" & path, [ "-maxdepth", "0", "-type", "l" ] ).isEmpty() ) {
+				fail( "#archive#: #path# is a link" );
+			}
+		}
+		var special = findBelow( folder, [ "(", "-type", "b", "-o", "-type", "c", "-o", "-type", "p", "-o", "-type", "s", ")" ] );
+		if ( special.len() ) {
+			fail( "#archive#: device, fifo or socket in the archive: #special.first()#" );
+		}
+		for ( var link in findBelow( folder, [ "-type", "l" ] ) ) {
+			var result = systemExecute( name = "readlink", arguments = [ folder & "/" & link ], timeout = 30 );
+			var target = result.output.trim();
+			var parent = link.listToArray( "/" );
+			parent.deleteAt( parent.len() );
+			var resolved = "";
+			try {
+				resolved = safeName( parent.append( target, false ).toList( "/" ) );
+			} catch ( BuildError error ) {
+				fail( "#archive#: link leaves #root#: #link# -> #target#" );
+			}
+			if ( target.startsWith( "/" ) || !isUnder( resolved, root ) ) {
+				fail( "#archive#: link leaves #root#: #link# -> #target#" );
+			}
+		}
+	}
+
+	/**
+	 * The extract() format of a tar archive, from its name.
+	 *
+	 * @archive The archive.
+	 * @return tar or tgz.
+	 * @throws BuildError for another kind of file.
+	 */
+	string function tarFormat( required string archive ) {
+		var name = lCase( archive );
+		if ( name.endsWith( ".tar.gz" ) || name.endsWith( ".tgz" ) ) {
+			return "tgz";
+		}
+		if ( name.endsWith( ".tar" ) ) {
+			return "tar";
+		}
+		fail( "not a .tar, .tar.gz or .tgz archive: #archive#" );
+	}
+
+	/**
+	 * Unpacks a tar archive into DIRECTORY/ROOT after checking it.
+	 *
+	 * @archive The archive (.tar, .tar.gz or .tgz).
+	 * @directory The folder ROOT goes into.
+	 * @root Where everything in the archive must be, such as glib/2.90.3.
+	 * @throws BuildError when the archive cannot be read or does not check out.
+	 */
+	void function extractArchive( required string archive, required string directory, required string root ) {
+		if ( !archive.len() || !directory.len() || !root.len() ) {
+			throw( type = "OptionsError", message = "usage: Builder.bx extract ARCHIVE DIRECTORY ROOT" );
+		}
+		var normalRoot = safeName( root.reReplace( "^(\./)+", "" ) );
+		var target = files.absolute( directory );
+		var scratch = target & "/.unpack-" & createUUID();
+		directoryCreate( scratch, true );
+		try {
+			try {
+				extract( format = tarFormat( archive ), source = archive, destination = scratch, overwrite = true );
+			} catch ( any error ) {
+				fail( "not a readable tar archive: #archive#: #error.message#" );
+			}
+			checkUnpacked( scratch, normalRoot, archive );
+			if ( !directoryExists( scratch & "/" & normalRoot ) ) {
+				fail( "#archive# has nothing under #normalRoot#" );
+			}
+			var destination = target & "/" & normalRoot;
+			if ( directoryExists( destination ) ) {
+				directoryDelete( destination, true );
+			}
+			directoryCreate( getDirectoryFromPath( destination ), true );
+			directoryRename( scratch & "/" & normalRoot, destination );
+		} finally {
+			if ( directoryExists( scratch ) ) {
+				directoryDelete( scratch, true );
+			}
+		}
+	}
+
+	/**
+	 * Whether a file starts with a Mach-O magic number.
+	 *
+	 * @path The file.
+	 * @return True for a Mach-O file.
+	 */
+	boolean function isMacho( required string path ) {
+		var handle = fileOpen( path, "readBinary" );
+		try {
+			var head = lCase( binaryEncode( fileRead( handle, 4 ), "hex" ) );
+		} finally {
+			fileClose( handle );
+		}
+		return arrayFind( MACHO_MAGIC, head ) > 0;
+	}
+
+	/**
+	 * Runs a tool and returns its output.
+	 *
+	 * @name The program.
+	 * @words Its arguments.
+	 * @return Its standard output.
+	 * @throws BuildError when it fails.
+	 */
+	string function tool( required string name, required array words ) {
+		var result = systemExecute( name = name, arguments = words, timeout = 120 );
+		if ( result.exitCode != 0 ) {
+			fail( "#name# #words.toList( " " )# failed: #result.error#" );
+		}
+		return result.output;
+	}
+
+	/**
+	 * Parses the dependency lines of otool -L or llvm-objdump --dylibs-used.
+	 *
+	 * @listing The tool's output; the first line names the file.
+	 * @return Structs with name and compatibility, in order.
+	 */
+	array function parseDylibs( required string listing ) {
+		var out = [];
+		var lines = listing.listToArray( chr( 10 ) );
+		for ( var index = 2; index <= lines.len(); index++ ) {
+			var found = reFind( "^\s*(\S.*?) \(compatibility version ([0-9.]+), current version ([0-9.]+)\)\s*$", lines[ index ], 1, true );
+			if ( found.pos[ 1 ] ) {
+				out.append( {
+					name : lines[ index ].mid( found.pos[ 2 ], found.len[ 2 ] ),
+					compatibility : lines[ index ].mid( found.pos[ 3 ], found.len[ 3 ] )
+				} );
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * The install name of a Mach-O file and its dependencies.
+	 *
+	 * @toolName otool or llvm-objdump.
+	 * @path The file.
+	 * @return A struct with own (the own entry with name and compatibility, or an empty struct) and dependencies.
+	 */
+	struct function links( required string toolName, required string path ) {
+		var listed = toolName == "otool" ? tool( "otool", [ "-L", path ] ) : tool( "llvm-objdump", [ "--macho", "--dylibs-used", path ] );
+		var identity = toolName == "otool" ? tool( "otool", [ "-D", path ] ) : tool( "llvm-objdump", [ "--macho", "--dylib-id", path ] );
+		var identityLines = identity.listToArray( chr( 10 ) ).map( ( line ) => line.trim() ).filter( ( line ) => line.len() );
+		var ownName = identityLines.len() > 1 ? identityLines[ 2 ] : "";
+		var entries = parseDylibs( listed );
+		var own = {};
+		// otool -L lists a dylib's own install name first
+		if ( ownName.len() && entries.len() && entries.first().name == ownName ) {
+			own = entries.first();
+			entries.deleteAt( 1 );
+		}
+		return { own : own, dependencies : entries };
+	}
+
+	/**
+	 * Whether one dotted version is older than another.
+	 *
+	 * @left A version such as 8801.0.0.
+	 * @right Another.
+	 * @return True when left is older.
+	 */
+	boolean function versionOlder( required string left, required string right ) {
+		var a = left.listToArray( "." );
+		var b = right.listToArray( "." );
+		for ( var index = 1; index <= max( a.len(), b.len() ); index++ ) {
+			var x = index <= a.len() ? val( a[ index ] ) : 0;
+			var y = index <= b.len() ? val( b[ index ] ) : 0;
+			if ( x != y ) {
+				return x < y;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Checks the links of every Mach-O file of a staged runtime.
+	 *
+	 * @runtime The staged runtime folder.
+	 * @toolName otool or llvm-objdump.
+	 * @throws BuildError for a library that is neither a system library nor staged, or too old.
+	 */
+	void function checkLinks( required string runtime, string toolName = "otool" ) {
+		if ( ![ "otool", "llvm-objdump" ].findNoCase( toolName ) ) {
+			throw( type = "OptionsError", message = "--tool is otool or llvm-objdump" );
+		}
+		var root = files.absolute( runtime );
+		// -type f leaves out links, as build.py did
+		var images = findBelow( root, [ "-type", "f" ] ).filter( ( path ) => isMacho( root & "/" & path ) );
+		if ( images.isEmpty() ) {
+			fail( "no Mach-O files under #root#" );
+		}
+		var staged = {};
+		for ( var path in images ) {
+			if ( path.listLen( "/" ) == 2 && path.startsWith( "lib/" ) ) {
+				var own = links( toolName, root & "/" & path ).own;
+				var base = path.listLast( "/" );
+				if ( own.isEmpty() ) {
+					fail( "#path# has no install name" );
+				}
+				if ( own.name != "@rpath/" & base ) {
+					fail( "#path# has install name #own.name#, not @rpath/#base#" );
+				}
+				// dyld refuses a library whose compatibility version is older than the one its user was linked with
+				staged[ base ] = own.compatibility;
+			}
+		}
+		var problems = [];
+		for ( var path in images ) {
+			var dependencies = links( toolName, root & "/" & path ).dependencies;
+			for ( var dependency in dependencies ) {
+				if ( SYSTEM_PREFIXES.some( ( prefix ) => dependency.name.startsWith( prefix ) ) ) {
+					continue;
+				}
+				if ( !dependency.name.startsWith( "@rpath/" ) ) {
+					problems.append( "#path# loads #dependency.name#, which is neither a system library nor @rpath" );
+					continue;
+				}
+				var base = dependency.name.mid( 8, dependency.name.len() - 7 );
+				if ( !staged.keyExists( base ) ) {
+					problems.append( "#path# loads #dependency.name#, which is not in lib/" );
+				} else if ( versionOlder( staged[ base ], dependency.compatibility ) ) {
+					problems.append( "#path# needs #dependency.name# compatibility version #dependency.compatibility#, lib/#base# is #staged[ base ]#" );
+				}
+			}
+			systemOutput( "ok  #path#: #dependencies.len()# libraries", true );
+		}
+		if ( problems.len() ) {
+			fail( problems.toList( chr( 10 ) ) );
+		}
+	}
+
+	/**
+	 * The build stamp for runtime.json: scripts/release.sh metadata --json FILE in CI, empty for a local build.
+	 *
+	 * @path The metadata file, or an empty string.
+	 * @version The version being built.
+	 * @return The build keys the file has.
+	 * @throws BuildError when the file is for another version.
+	 */
+	struct function readBuild( string path = "", required string version ) {
+		if ( !path.len() ) {
+			return [:];
+		}
+		var metadata = readJson( path );
+		var stamped = metadata.keyExists( "version" ) ? metadata.version : "";
+		if ( stamped != version ) {
+			fail( "#path# is for version #stamped#, not #version#" );
+		}
+		var out = [:];
+		for ( var key in [ "build_version", "build_id", "build_date", "revision", "channel" ] ) {
+			if ( metadata.keyExists( key ) ) {
+				out[ key ] = metadata[ key ];
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * The patches applied to QEMU, in the order of their series file.
+	 *
+	 * @folder The patches folder.
+	 * @return Structs with file and sha256.
+	 */
+	array function patches( required string folder ) {
+		return fileRead( folder & "/series" ).listToArray( chr( 10 ) )
+			.map( ( line ) => line.trim() )
+			.filter( ( line ) => line.len() && !line.startsWith( "##" ) )
+			.map( ( name ) => [ "file" : name, "sha256" : files.sha256( folder & "/" & name ) ] );
+	}
+
+	/**
+	 * The manifest of a staged runtime.
+	 *
+	 * @lock The parsed lock.
+	 * @version The version being built.
+	 * @build The build stamp.
+	 * @patchList The applied patches.
+	 * @commit This repository's commit.
+	 * @fileMap The runtime's files by path, each with sha256 and size.
+	 * @return The manifest, keys in a fixed order.
+	 */
+	struct function manifest( required struct lock, required string version, required struct build, required array patchList, required string commit, required struct fileMap ) {
+		return [
+			"schema" : 1,
+			"name" : NAME,
+			"version" : version,
+			"system" : "macos",
+			"arch" : "aarch64",
+			"minimumMacOS" : lock.minimumMacOS,
+			"program" : "bin/qemu-system-aarch64",
+			"firmware" : [ "code" : "share/qemu/edk2-aarch64-code.fd", "vars" : "share/qemu/edk2-arm-vars.fd" ],
+			"entitlements" : "qemu.entitlements",
+			"build" : build,
+			"qemu" : [
+				"version" : lock.qemu.version,
+				"url" : lock.qemu.url,
+				"sha256" : lock.qemu.sha256,
+				"license" : lock.qemu.license,
+				"accelerators" : [ "hvf", "tcg" ],
+				"display" : "cocoa",
+				"patches" : patchList
+			],
+			"dtc" : [ "url" : lock.dtc.url, "commit" : lock.dtc.commit ],
+			"libraries" : lock.bottles.map( ( bottle ) => [
+				"formula" : bottle.formula,
+				"version" : bottle.version,
+				"bottle" : bottle.url,
+				"sha256" : bottle.sha256,
+				"license" : bottle.license,
+				"source" : bottle.source.url,
+				"sourceSha256" : bottle.source.sha256
+			] ),
+			"repository" : "https://github.com/ortus-boxlang/bx-os-try-mac",
+			"commit" : commit,
+			"files" : fileMap
+		];
+	}
+
+	/**
+	 * Writes RUNTIME/runtime.json.
+	 *
+	 * @options The parsed command line.
+	 * @throws BuildError when the runtime holds anything but files and folders, or the build stamp is for another version.
+	 */
+	void function runtimeJson( required options ) {
+		var lock = readJson( options.require( "lock" ) );
+		var root = files.absolute( options.require( "runtime" ) );
+		var version = options.require( "version" );
+		var other = findBelow( root, [ "!", "-type", "f", "!", "-type", "d" ] );
+		if ( other.len() ) {
+			fail( "not a regular file: #root#/#other.first()#" );
+		}
+		var fileMap = [:];
+		for ( var path in files.list( root ) ) {
+			if ( path == "runtime.json" ) {
+				continue;
+			}
+			fileMap[ path ] = [ "sha256" : files.sha256( root & "/" & path ), "size" : getFileInfo( root & "/" & path ).size ];
+		}
+		var data = manifest( lock, version, readBuild( options.get( "build" ), version ), patches( files.absolute( options.require( "patches" ) ) ), options.require( "commit" ), fileMap );
+		fileWrite( root & "/runtime.json", jsonPrettify( jsonSerialize( data ) ) & chr( 10 ) );
+		systemOutput( "wrote #root#/runtime.json (#fileMap.count()# files)", true );
+	}
+
+}

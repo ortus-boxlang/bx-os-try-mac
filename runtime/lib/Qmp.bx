@@ -1,0 +1,124 @@
+/**
+ * A QMP client on a loopback TCP port or a Unix socket: one JSON message per line, events skipped.
+ */
+class {
+
+	/** The connected socket. */
+	property name="connection";
+
+	/** How long one read may wait, in milliseconds. */
+	property name="readTimeout" type="numeric";
+
+	/**
+	 * Connects, retrying until QMP opens or the deadline passes, and reads the greeting.
+	 *
+	 * @endpoint Where QMP listens: { port : N } for 127.0.0.1, or { path : "/tmp/qmp.sock" } for a Unix socket.
+	 * @deadline The tick count (milliseconds) after which to give up.
+	 * @isAlive A function that returns false once QEMU has exited, to stop waiting early.
+	 * @readTimeout How long one read may wait, in milliseconds.
+	 * @return This object.
+	 * @throws QmpError when QEMU exits first, QMP does not open or the greeting is not QMP's.
+	 */
+	function init( required struct endpoint, required numeric deadline, required function isAlive, numeric readTimeout = 30000 ) {
+		variables.readTimeout = readTimeout;
+		var lastError = "";
+		while ( getTickCount() < deadline ) {
+			if ( !isAlive() ) {
+				throw( type = "QmpError", message = "QEMU exited before QMP opened" );
+			}
+			try {
+				var candidate = socketNew( endpoint.keyExists( "path" ) ? "unix" : "tcp", { timeout : readTimeout } );
+				if ( endpoint.keyExists( "path" ) ) {
+					candidate.connect( endpoint.path );
+				} else {
+					candidate.connect( "127.0.0.1", endpoint.port );
+				}
+				variables.connection = candidate;
+				break;
+			} catch ( any error ) {
+				lastError = error.message;
+				sleep( 200 );
+			}
+		}
+		if ( isNull( variables.connection ) ) {
+			throw( type = "QmpError", message = "QMP did not open: #lastError#" );
+		}
+		var greeting = read();
+		if ( !greeting.keyExists( "QMP" ) ) {
+			throw( type = "QmpError", message = "no QMP greeting: " & jsonSerialize( greeting ) );
+		}
+		return this;
+	}
+
+	/**
+	 * The next message that is not an event.
+	 *
+	 * @return The parsed message.
+	 * @throws QmpError when QMP closes or sends nothing in time.
+	 */
+	struct function read() {
+		while ( true ) {
+			var line = variables.connection.readLine( variables.readTimeout );
+			if ( isNull( line ) || !line.trim().len() ) {
+				throw( type = "QmpError", message = "QMP closed or sent nothing" );
+			}
+			var message = jsonDeserialize( line );
+			if ( !message.keyExists( "event" ) ) {
+				return message;
+			}
+		}
+	}
+
+	/**
+	 * Runs a QMP command.
+	 *
+	 * @command The command, such as query-status.
+	 * @commandArguments Its arguments, if any.
+	 * @return The reply's return value (a struct, an array or an empty struct).
+	 * @throws QmpError when QEMU answers with an error.
+	 */
+	any function run( required string command, struct commandArguments = {} ) {
+		var payload = [ "execute" : command ];
+		if ( !commandArguments.isEmpty() ) {
+			payload[ "arguments" ] = commandArguments;
+		}
+		variables.connection.writeLine( jsonSerialize( payload ) );
+		var reply = read();
+		if ( reply.keyExists( "error" ) ) {
+			throw( type = "QmpError", message = "#command#: " & jsonSerialize( reply.error ) );
+		}
+		return reply.keyExists( "return" ) ? reply[ "return" ] : {};
+	}
+
+	/**
+	 * Asks QEMU to quit. QEMU may close the connection before or while its reply is read (on Windows as a connection reset), so
+	 * a closed connection counts as done here; the caller checks QEMU's exit code.
+	 *
+	 * @throws QmpError when QEMU answers with an error.
+	 */
+	void function quit() {
+		variables.connection.writeLine( jsonSerialize( [ "execute" : "quit" ] ) );
+		var reply = {};
+		try {
+			reply = read();
+		} catch ( any error ) {
+			// QEMU closed the connection: it is quitting
+			return;
+		}
+		if ( reply.keyExists( "error" ) ) {
+			throw( type = "QmpError", message = "quit: " & jsonSerialize( reply.error ) );
+		}
+	}
+
+	/**
+	 * Closes the connection, ignoring errors.
+	 */
+	void function close() {
+		try {
+			variables.connection.close();
+		} catch ( any error ) {
+			// already closed
+		}
+	}
+
+}
