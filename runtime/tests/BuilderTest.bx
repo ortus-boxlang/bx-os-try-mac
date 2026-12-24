@@ -1,0 +1,177 @@
+/**
+ * Tests Builder without a Mac: the lock rows, safe paths, extract with good and bad archives, the otool parser, versions, the build
+ * stamp and runtime.json. Run from the repository root (it reads runtime/sources.lock.json); needs tar.
+ */
+class {
+
+	/**
+	 * Runs the checks.
+	 *
+	 * @checks The run's lib.Checks.
+	 */
+	void function run( required checks ) {
+		var builder = new Builder();
+		var lock = builder.readJson( "runtime/sources.lock.json" );
+		lockRows( checks, builder, lock );
+		paths( checks, builder );
+		extracting( checks, builder );
+		linking( checks, builder );
+		manifest( checks, builder, lock );
+	}
+
+	/**
+	 * downloads, value and bottles.
+	 *
+	 * @checks The run's lib.Checks.
+	 * @builder The Builder.
+	 * @lock The parsed lock.
+	 */
+	void function lockRows( required checks, required builder, required struct lock ) {
+		var rows = builder.downloads( lock );
+		checks.check( rows.len() == 1 + lock.bottles.len() * 2, "downloads: QEMU, every bottle and every bottle's source" );
+		checks.check( rows.first()[ 1 ] == lock.qemu.file && rows.first()[ 4 ] == "", "downloads: QEMU first, with no formula" );
+		checks.check( rows[ 2 ][ 4 ] == lock.bottles.first().formula, "downloads: a bottle row names its formula" );
+		var bad = duplicate( lock );
+		bad.qemu.url = "http://example.com/q.tar.xz";
+		checks.throws( () => builder.downloads( bad ), "BuildError", "downloads: a non-https URL fails" );
+		bad = duplicate( lock );
+		bad.qemu.file = "../q.tar.xz";
+		checks.throws( () => builder.downloads( bad ), "BuildError", "downloads: a path in a file name fails" );
+
+		checks.check( builder.value( lock, "qemu.version" ) == lock.qemu.version, "value: a nested key" );
+		checks.throws( () => builder.value( lock, "qemu.nothing" ), "BuildError", "value: a missing key fails" );
+
+		var row = builder.bottles( { bottles : [ {
+			formula : "glib", version : "2", root : "glib/2", file : "g.tar.gz", libraries : [ "lib/a.dylib", "lib/b.dylib" ],
+			licenseFiles : [ "L.txt" ], pkgConfig : { "z-1" : "1", "a-2" : "2" }, source : { file : "g-src.tar.xz" }
+		} ] } ).first();
+		checks.check( row.len() == 9 && row[ 5 ] == "lib/a.dylib lib/b.dylib", "bottles: nine fields, lists joined by spaces" );
+		checks.check( row[ 7 ] == "a-2=2 z-1=1", "bottles: pkg-config pairs sorted by name" );
+		checks.check( row[ 9 ] == "", "bottles: no source license files is an empty field" );
+		checks.throws( () => builder.bottles( { bottles : [ { formula : "Bad Name" } ] } ), "BuildError", "bottles: a bad formula name fails" );
+	}
+
+	/**
+	 * safeName, isUnder and tarFormat.
+	 *
+	 * @checks The run's lib.Checks.
+	 * @builder The Builder.
+	 */
+	void function paths( required checks, required builder ) {
+		checks.check( builder.safeName( "./a/./b/../c" ) == "a/c", "safeName: . and .. are applied" );
+		checks.throws( () => builder.safeName( "/etc" ), "BuildError", "safeName: an absolute path fails" );
+		checks.throws( () => builder.safeName( "a/../.." ), "BuildError", "safeName: leaving the top fails" );
+		checks.throws( () => builder.safeName( "." ), "BuildError", "safeName: an empty path fails" );
+		checks.check( builder.isUnder( "glib/2/lib", "glib/2" ) && builder.isUnder( "glib/2", "glib/2" ), "isUnder: inside and equal" );
+		checks.check( !builder.isUnder( "glib/22", "glib/2" ), "isUnder: a longer sibling is not inside" );
+		checks.check( builder.tarFormat( "x.bottle.tar.gz" ) == "tgz" && builder.tarFormat( "x.tar" ) == "tar", "tarFormat: .tar.gz and .tar" );
+		checks.throws( () => builder.tarFormat( "x.zip" ), "BuildError", "tarFormat: a zip fails" );
+	}
+
+	/**
+	 * Makes a tar.gz of some folders of a source tree.
+	 *
+	 * @source The tree.
+	 * @archive The archive to write.
+	 * @members The top folders to put in it.
+	 */
+	void function tarOf( required string source, required string archive, required array members ) {
+		var words = [ "-czf", archive, "-C", source ];
+		words.append( members, true );
+		systemExecute( name = "tar", arguments = words, timeout = 60 );
+	}
+
+	/**
+	 * extract with a good archive and with ones that leave ROOT.
+	 *
+	 * @checks The run's lib.Checks.
+	 * @builder The Builder.
+	 */
+	void function extracting( required checks, required builder ) {
+		var folder = createTempDirectory();
+		var source = folder & "/source";
+		directoryCreate( source & "/glib/2/lib", true );
+		fileWrite( source & "/glib/2/lib/libg.0.dylib", "g" );
+		systemExecute( name = "ln", arguments = [ "-s", "libg.0.dylib", source & "/glib/2/lib/libg.dylib" ] );
+		tarOf( source, folder & "/good.tar.gz", [ "glib" ] );
+		systemExecute( name = "ln", arguments = [ "-s", "../../../../etc", source & "/glib/2/lib/evil" ] );
+		tarOf( source, folder & "/evil.tar.gz", [ "glib" ] );
+		fileDelete( source & "/glib/2/lib/evil" );
+		directoryCreate( source & "/other" );
+		fileWrite( source & "/other/f", "o" );
+		tarOf( source, folder & "/outside.tar.gz", [ "glib", "other" ] );
+
+		var out = folder & "/out";
+		builder.extractArchive( folder & "/good.tar.gz", out, "glib/2" );
+		checks.check( fileRead( out & "/glib/2/lib/libg.0.dylib" ) == "g", "extract: the files are unpacked under ROOT" );
+		checks.check( fileRead( out & "/glib/2/lib/libg.dylib" ) == "g", "extract: a link inside ROOT is kept" );
+		checks.check( directoryList( out ).len() == 1, "extract: the scratch folder is removed" );
+		checks.throws( () => builder.extractArchive( folder & "/evil.tar.gz", folder & "/out2", "glib/2" ), "BuildError", "extract: a link that leaves ROOT fails" );
+		checks.throws( () => builder.extractArchive( folder & "/outside.tar.gz", folder & "/out3", "glib/2" ), "BuildError", "extract: a member outside ROOT fails" );
+		checks.check( !directoryExists( folder & "/out2/glib" ) && !directoryExists( folder & "/out3/glib" ), "extract: nothing is left from a refused archive" );
+		fileWrite( folder & "/broken.tar.gz", "not gzip" );
+		checks.throws( () => builder.extractArchive( folder & "/broken.tar.gz", folder & "/out4", "glib/2" ), "BuildError", "extract: an unreadable archive fails" );
+		directoryDelete( folder, true );
+	}
+
+	/**
+	 * The otool parser, versions and Mach-O detection.
+	 *
+	 * @checks The run's lib.Checks.
+	 * @builder The Builder.
+	 */
+	void function linking( required checks, required builder ) {
+		var tab = chr( 9 );
+		var listing = [ "dist/qemu/lib/libglib-2.0.0.dylib:",
+			tab & "@rpath/libglib-2.0.0.dylib (compatibility version 8801.0.0, current version 8801.3.0)",
+			tab & "@rpath/libintl.8.dylib (compatibility version 13.0.0, current version 13.3.0)",
+			tab & "/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)" ].toList( chr( 10 ) );
+		var parsed = builder.parseDylibs( listing );
+		checks.check( parsed.len() == 3, "parseDylibs: every dependency line" );
+		checks.check( parsed.first().name == "@rpath/libglib-2.0.0.dylib" && parsed.first().compatibility == "8801.0.0", "parseDylibs: name and compatibility version" );
+		checks.check( builder.versionOlder( "8801.0.0", "9001.0.0" ) && !builder.versionOlder( "9001.0.0", "9001" ), "versionOlder: by number, missing parts are 0" );
+		checks.check( !builder.versionOlder( "13.10.0", "13.9.0" ), "versionOlder: 10 is newer than 9" );
+
+		var folder = createTempDirectory();
+		fileWrite( folder & "/m", binaryDecode( "cffaedfe00000000", "hex" ) );
+		fileWrite( folder & "/t", "text" );
+		checks.check( builder.isMacho( folder & "/m" ) && !builder.isMacho( folder & "/t" ), "isMacho: by the magic number" );
+		checks.throws( () => builder.checkLinks( folder, "nm" ), "OptionsError", "checkLinks: an unknown tool fails" );
+		directoryDelete( folder, true );
+	}
+
+	/**
+	 * readBuild and runtimeJson.
+	 *
+	 * @checks The run's lib.Checks.
+	 * @builder The Builder.
+	 * @lock The parsed lock.
+	 */
+	void function manifest( required checks, required builder, required struct lock ) {
+		var folder = createTempDirectory();
+		fileWrite( folder & "/build.json", jsonSerialize( { version : "0.1.0", build_id : "7", channel : "snapshot", extra : "x" } ) );
+		var build = builder.readBuild( folder & "/build.json", "0.1.0" );
+		checks.check( build.count() == 2 && build.build_id == "7", "readBuild: only the build keys" );
+		checks.check( builder.readBuild( "", "0.1.0" ).isEmpty(), "readBuild: no file gives an empty stamp" );
+		checks.throws( () => builder.readBuild( folder & "/build.json", "0.2.0" ), "BuildError", "readBuild: another version fails" );
+
+		var runtime = folder & "/runtime";
+		directoryCreate( runtime & "/bin", true );
+		fileWrite( runtime & "/bin/qemu-system-aarch64", "q" );
+		fileWrite( runtime & "/runtime.json", "old" );
+		var options = new lib.Options( [ "--lock", "runtime/sources.lock.json", "--runtime", runtime, "--version", "0.1.0", "--patches", "runtime/patches", "--commit", "abc" ],
+			[ "lock", "runtime", "version", "patches", "commit", "build" ] );
+		builder.runtimeJson( options );
+		var data = jsonDeserialize( fileRead( runtime & "/runtime.json" ) );
+		checks.check( data.keyArray().toList() == "schema,name,version,system,arch,minimumMacOS,program,firmware,entitlements,build,qemu,dtc,libraries,repository,commit,files",
+			"runtimeJson: keys in the order build.py wrote them" );
+		checks.check( data.files.keyArray().toList() == "bin/qemu-system-aarch64" && data.files[ "bin/qemu-system-aarch64" ].size == 1, "runtimeJson: every file but runtime.json, with its size" );
+		checks.check( data.qemu.patches.len() == fileRead( "runtime/patches/series" ).listToArray( chr( 10 ) ).filter( ( line ) => line.trim().len() && !line.startsWith( "##" ) ).len(),
+			"runtimeJson: every patch of the series" );
+		checks.check( data.libraries.len() == lock.bottles.len() && data.commit == "abc", "runtimeJson: the libraries and the commit" );
+		systemExecute( name = "ln", arguments = [ "-s", "bin/qemu-system-aarch64", runtime & "/link" ] );
+		checks.throws( () => builder.runtimeJson( options ), "BuildError", "runtimeJson: a link in the runtime fails" );
+		directoryDelete( folder, true );
+	}
+
+}

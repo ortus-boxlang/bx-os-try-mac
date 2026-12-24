@@ -1,0 +1,30 @@
+/**
+ * Tests lib.Bytes.
+ */
+class {
+
+	/**
+	 * Runs the checks.
+	 *
+	 * @checks The run's lib.Checks.
+	 */
+	void function run( required checks ) {
+		var bytes = new lib.Bytes();
+		var folder = createTempDirectory();
+		var log = folder & "/serial.log";
+		fileWrite( log, binaryDecode( "ff00" & lCase( binaryEncode( charsetDecode( "BdsDxe: boot", "utf-8" ), "hex" ) ) & "fe", "hex" ) );
+		checks.check( bytes.contains( log, "BdsDxe" ), "finds text among other bytes" );
+		checks.check( !bytes.contains( log, "Shell>" ), "does not find absent text" );
+		checks.check( !bytes.containsHex( "0414", "A" ), "matches whole bytes only (A is 41)" );
+		checks.check( bytes.tail( log, 4 ).left( 3 ) == "oot", "tail reads past bytes that are not UTF-8" );
+		var flat = folder & "/flat.ppm";
+		var header = lCase( binaryEncode( charsetDecode( "P6" & chr( 10 ) & "## a comment" & chr( 10 ) & "4 2" & chr( 10 ) & "255" & chr( 10 ), "utf-8" ), "hex" ) );
+		fileWrite( flat, binaryDecode( header & repeatString( "102030", 8 ), "hex" ) );
+		checks.check( bytes.ppmIsFlat( flat ), "a one-color PPM is flat" );
+		var drawn = folder & "/drawn.ppm";
+		fileWrite( drawn, binaryDecode( header & repeatString( "102030", 400 ) & repeatString( "ffffff", 400 ), "hex" ) );
+		checks.check( !bytes.ppmIsFlat( drawn ), "a PPM with two colors is not flat" );
+		checks.check( bytes.ppmIsFlat( log ), "a file that is not a PPM counts as flat" );
+	}
+
+}

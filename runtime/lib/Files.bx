@@ -1,0 +1,96 @@
+/**
+ * File helpers the runtime scripts share: checksums, writing below a folder and listing a folder in a fixed order.
+ *
+ * Paths inside a folder are relative with `/` between parts on every system.
+ */
+class {
+
+	/**
+	 * The SHA-256 of a file, as lower-case hex.
+	 *
+	 * @path The file.
+	 * @return The checksum.
+	 */
+	string function sha256( required string path ) {
+		return lCase( hash( fileReadBinary( path ), "SHA-256" ) );
+	}
+
+	/**
+	 * The SHA-256 of text or bytes, as lower-case hex.
+	 *
+	 * @content A string (hashed as UTF-8) or binary.
+	 * @return The checksum.
+	 */
+	string function sha256Of( required any content ) {
+		return lCase( hash( content, "SHA-256" ) );
+	}
+
+	/**
+	 * A path below a folder.
+	 *
+	 * @folder The folder.
+	 * @relative The relative path, with `/` between parts.
+	 * @return The joined path.
+	 */
+	string function join( required string folder, required string relative ) {
+		return folder.reReplace( "[/\\]+$", "" ) & "/" & relative;
+	}
+
+	/**
+	 * A path made absolute against the working directory, with `/` between parts.
+	 *
+	 * @path An absolute path, or one relative to the working directory.
+	 * @return The absolute path without a trailing `/`.
+	 */
+	string function absolute( required string path ) {
+		var normal = path.replace( "\", "/", "all" );
+		if ( !normal.startsWith( "/" ) && !reFind( "^[A-Za-z]:/", normal ) ) {
+			normal = server.system.properties[ "user.dir" ].replace( "\", "/", "all" ) & "/" & normal;
+		}
+		return normal.reReplace( "/+$", "" );
+	}
+
+	/**
+	 * Writes text or bytes to a path below a folder, making the folders it needs.
+	 *
+	 * @folder The folder.
+	 * @relative The relative path, with `/` between parts.
+	 * @content A string or binary.
+	 */
+	void function write( required string folder, required string relative, required any content ) {
+		var path = join( folder, relative );
+		var parent = getDirectoryFromPath( path );
+		if ( !directoryExists( parent ) ) {
+			directoryCreate( parent, true );
+		}
+		fileWrite( path, content );
+	}
+
+	/**
+	 * Every file below a folder, as relative paths in sorted order.
+	 *
+	 * @folder The folder.
+	 * @skipFolders Folder names to leave out wherever they are (such as `__pycache__`).
+	 * @return The relative paths.
+	 */
+	array function list( required string folder, array skipFolders = [] ) {
+		var base = absolute( folder );
+		var out = [];
+		for ( var path in directoryList( base, true, "path", "", "name" ) ) {
+			var normal = path.replace( "\", "/", "all" );
+			if ( !fileExists( normal ) ) {
+				continue;
+			}
+			var relative = normal.mid( base.len() + 2, normal.len() - base.len() - 1 );
+			var parts = relative.listToArray( "/" );
+			parts.deleteAt( parts.len() );
+			if ( parts.some( ( part ) => skipFolders.findNoCase( part ) > 0 ) ) {
+				continue;
+			}
+			out.append( relative );
+		}
+		out.sort( "text" );
+		return out;
+	}
+
+}

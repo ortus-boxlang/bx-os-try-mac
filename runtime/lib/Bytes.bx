@@ -1,0 +1,114 @@
+/**
+ * Reads files that may hold any bytes: serial logs, program output and screendumps.
+ *
+ * MatchBox reads text as UTF-8 and fails on other bytes, so these work on the hex form of the bytes.
+ */
+class {
+
+	/**
+	 * The bytes of a file as lower-case hex.
+	 *
+	 * @path The file.
+	 * @return The hex, or an empty string when the file does not exist.
+	 */
+	string function hexOf( required string path ) {
+		return fileExists( path ) ? lCase( binaryEncode( fileReadBinary( path ), "hex" ) ) : "";
+	}
+
+	/**
+	 * Whether a file contains a piece of ASCII text.
+	 *
+	 * @path The file.
+	 * @text The text to find.
+	 * @return True when the file holds those bytes.
+	 */
+	boolean function contains( required string path, required string text ) {
+		return containsHex( hexOf( path ), text );
+	}
+
+	/**
+	 * Whether hex bytes contain a piece of ASCII text, matched on whole bytes.
+	 *
+	 * @hex The bytes as lower-case hex.
+	 * @text The text to find.
+	 * @return True when the bytes hold it.
+	 */
+	boolean function containsHex( required string hex, required string text ) {
+		var needle = lCase( binaryEncode( charsetDecode( text, "utf-8" ), "hex" ) );
+		var start = 1;
+		while ( true ) {
+			var position = hex.find( needle, start );
+			if ( position == 0 ) {
+				return false;
+			}
+			if ( position % 2 == 1 ) {
+				return true;
+			}
+			start = position + 1;
+		}
+	}
+
+	/**
+	 * The end of a file as text, any byte allowed.
+	 *
+	 * @path The file.
+	 * @size How many bytes at most.
+	 * @return The text, with bytes that are not UTF-8 as replacement characters; empty when the file does not exist.
+	 */
+	string function tail( required string path, numeric size = 2000 ) {
+		var hex = hexOf( path );
+		if ( hex.len() > size * 2 ) {
+			hex = hex.right( size * 2 );
+		}
+		return hex.len() ? charsetEncode( binaryDecode( hex, "hex" ), "utf-8" ) : "";
+	}
+
+	/**
+	 * Whether a binary PPM (P6) is one flat color. Every 97th pixel is compared with the first.
+	 *
+	 * @path The screendump.
+	 * @return True when it is one color, or not a P6 file.
+	 */
+	boolean function ppmIsFlat( required string path ) {
+		var hex = hexOf( path );
+		if ( !hex.startsWith( "5036" ) ) {
+			return true;
+		}
+		// the header: P6, width, height and maximum, separated by whitespace, with # comments
+		var position = 5;
+		var fields = 0;
+		while ( fields < 3 && position < hex.len() ) {
+			var code = inputBaseN( hex.mid( position, 2 ), 16 );
+			if ( code == 35 ) {
+				while ( position < hex.len() && hex.mid( position, 2 ) != "0a" ) {
+					position += 2;
+				}
+				position += 2;
+				continue;
+			}
+			if ( code == 32 || ( code >= 9 && code <= 13 ) ) {
+				position += 2;
+				continue;
+			}
+			while ( position < hex.len() ) {
+				var digit = inputBaseN( hex.mid( position, 2 ), 16 );
+				if ( digit == 32 || ( digit >= 9 && digit <= 13 ) ) {
+					break;
+				}
+				position += 2;
+			}
+			fields++;
+		}
+		// one whitespace byte ends the header
+		var pixels = position + 2;
+		var first = hex.mid( pixels, 6 );
+		var step = 3 * 97 * 2;
+		for ( var offset = pixels; offset + 6 <= hex.len() + 1; offset += step ) {
+			if ( hex.mid( offset, 6 ) != first ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+}

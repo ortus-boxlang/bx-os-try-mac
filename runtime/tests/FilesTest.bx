@@ -1,0 +1,24 @@
+/**
+ * Tests lib.Files.
+ */
+class {
+
+	/**
+	 * Runs the checks.
+	 *
+	 * @checks The run's lib.Checks.
+	 */
+	void function run( required checks ) {
+		var files = new lib.Files();
+		var folder = createTempDirectory();
+		files.write( folder, "b/z.txt", "z" );
+		files.write( folder, "a.txt", "a" );
+		files.write( folder, "__pycache__/x.pyc", "x" );
+		checks.check( files.list( folder ).toList() == "__pycache__/x.pyc,a.txt,b/z.txt", "list is sorted and relative" );
+		checks.check( files.list( folder, [ "__pycache__" ] ).toList() == "a.txt,b/z.txt", "list skips named folders" );
+		checks.check( files.sha256( folder & "/a.txt" ) == "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", "sha256 of a file" );
+		checks.check( files.absolute( "/x/y/" ) == "/x/y" && files.absolute( "C:\x\y" ) == "C:/x/y", "absolute keeps absolute paths" );
+		checks.check( files.absolute( "rel" ).endsWith( "/rel" ) && files.absolute( "rel" ).len() > 4, "absolute resolves relative paths" );
+	}
+
+}

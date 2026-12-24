@@ -1,0 +1,112 @@
+/**
+ * A program started in the background, so the script can talk to it while it runs.
+ *
+ * MatchBox's systemExecute() waits for the program, so the program is started through `sh` (Git Bash on Windows) in a subshell
+ * that writes its exit code to a file when it ends. The program writes its own process id (QEMU's -pidfile) for killing it.
+ */
+class {
+
+	/** The folder the program runs in, which holds its output and exit code files. */
+	property name="folder" type="string";
+
+	/** The file the program's standard output and error go to. */
+	property name="outputFile" type="string";
+
+	/** The file the program writes its process id to. */
+	property name="pidFile" type="string";
+
+	/** The file the subshell writes the exit code to. */
+	property name="exitFile" type="string";
+
+	/**
+	 * Starts a program in the background.
+	 *
+	 * @folder The folder to run it in (its output, pid and exit code files go there).
+	 * @command The program and its arguments.
+	 * @outputName The file name for standard output and error.
+	 * @pidName The file name the program writes its process id to.
+	 * @return This object.
+	 * @throws DetachedError when sh cannot start it.
+	 */
+	function init( required string folder, required array command, string outputName = "output.log", string pidName = "program.pid" ) {
+		variables.folder = folder;
+		variables.outputFile = folder & "/" & outputName;
+		variables.pidFile = folder & "/" & pidName;
+		variables.exitFile = folder & "/" & pidName & ".exit";
+		for ( var stale in [ variables.exitFile, variables.pidFile ] ) {
+			if ( fileExists( stale ) ) {
+				fileDelete( stale );
+			}
+		}
+		var script = 'cd "$1" || exit 1; out="$2"; code="$3"; shift 3; ( "$@" > "$out" 2>&1 < /dev/null; echo $? > "$code" ) > /dev/null 2>&1 &';
+		var words = [ "-c", script, "sh", folder, outputName, pidName & ".exit" ];
+		words.append( command, true );
+		var result = systemExecute( name = "sh", arguments = words, timeout = 30 );
+		if ( result.exitCode != 0 ) {
+			throw( type = "DetachedError", message = "sh could not start #command[ 1 ]#: #result.error#" );
+		}
+		return this;
+	}
+
+	/**
+	 * Whether the program is still running.
+	 *
+	 * @return False once it has written its exit code.
+	 */
+	boolean function isAlive() {
+		return !fileExists( variables.exitFile ) || !fileRead( variables.exitFile ).trim().len();
+	}
+
+	/**
+	 * The program's exit code.
+	 *
+	 * @return The code, or -1 while it runs.
+	 */
+	numeric function exitCode() {
+		return isAlive() ? -1 : val( fileRead( variables.exitFile ).trim() );
+	}
+
+	/**
+	 * Waits for the program to end.
+	 *
+	 * @milliseconds How long to wait at most.
+	 * @return The exit code, or -1 when it is still running.
+	 */
+	numeric function waitFor( required numeric milliseconds ) {
+		var deadline = getTickCount() + milliseconds;
+		while ( isAlive() && getTickCount() < deadline ) {
+			sleep( 250 );
+		}
+		return exitCode();
+	}
+
+	/**
+	 * Kills the program by the process id it wrote (taskkill on Windows), then waits briefly for it to end.
+	 */
+	void function kill() {
+		if ( !isAlive() || !fileExists( variables.pidFile ) ) {
+			return;
+		}
+		var pid = fileRead( variables.pidFile ).trim();
+		if ( !reFind( "^[0-9]+$", pid ) ) {
+			return;
+		}
+		if ( server.os.name.findNoCase( "windows" ) ) {
+			systemExecute( name = "taskkill", arguments = [ "/F", "/PID", pid ], timeout = 30 );
+		} else {
+			systemExecute( name = "kill", arguments = [ "-9", pid ], timeout = 30 );
+		}
+		waitFor( 10000 );
+	}
+
+	/**
+	 * The end of the program's output.
+	 *
+	 * @size How many bytes at most.
+	 * @return The text; bytes that are not UTF-8 show as replacement characters.
+	 */
+	string function tail( numeric size = 2000 ) {
+		return new lib.Bytes().tail( variables.outputFile, size );
+	}
+
+}

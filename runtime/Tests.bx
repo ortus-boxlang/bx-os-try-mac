@@ -1,0 +1,31 @@
+/**
+ * Runs the unit tests of the runtime scripts: the parts that need no download and no QEMU.
+ *
+ *	matchbox runtime/Tests.bx
+ *
+ * Each case in runtime/tests/ has run( checks ) and reports through lib.Checks. Exits with 1 when a check failed.
+ */
+class {
+
+	/**
+	 * Runs every case and prints a summary.
+	 *
+	 * @args Unused.
+	 */
+	function main( array args = [] ) {
+		var checks = new lib.Checks();
+		var cases = [
+			"OptionsTest" : new tests.OptionsTest(),
+			"FilesTest" : new tests.FilesTest(),
+			"BytesTest" : new tests.BytesTest(),
+			"BuilderTest" : new tests.BuilderTest(),
+			"QmpSmokeTest" : new tests.QmpSmokeTest()
+		];
+		for ( var name in cases ) {
+			checks.suite( name );
+			cases[ name ].run( checks );
+		}
+		cliExit( checks.finish() );
+	}
+
+}
