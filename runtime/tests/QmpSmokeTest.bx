@@ -1,0 +1,39 @@
+/**
+ * Tests the parts of QmpSmoke that need no QEMU: settings, the launch arguments and the qtree check.
+ */
+class {
+
+	/**
+	 * Runs the checks.
+	 *
+	 * @checks The run's lib.Checks.
+	 */
+	void function run( required checks ) {
+		var smoke = new QmpSmoke();
+		var valueOptions = [ "qemu", "code", "vars", "accelerator", "display", "output" ];
+		checks.check( smoke.optionValue( "/a,b" ) == "/a,,b", "commas are doubled" );
+
+		var settings = smoke.settings( new lib.Options( [ "--qemu", "q", "--code", "c", "--vars", "v" ], valueOptions, [ "plain-share" ] ) );
+		checks.check( settings.accelerator == "tcg" && settings.display == "none" && !settings.plainShare, "defaults: tcg, no display, the patched share" );
+		checks.check( settings.qemu.startsWith( "/" ) && settings.output.endsWith( "/smoke-output" ), "paths are absolute" );
+		checks.throws( () => smoke.settings( new lib.Options( [ "--qemu", "q" ], valueOptions ) ), "OptionsError", "a missing --code fails" );
+		checks.throws( () => smoke.settings( new lib.Options( [ "--qemu", "q", "--code", "c", "--vars", "v", "--accelerator", "kvm" ], valueOptions ) ), "OptionsError", "an unknown accelerator fails" );
+
+		var command = smoke.launchArguments( settings, "/tmp/w", "/tmp/w/sh,are" ).toList( " " );
+		for ( var part in [ "-machine virt,gic-version=3", "-accel tcg,thread=multi -cpu max", "-device virtio-gpu-pci -display none",
+			"path=/tmp/w/status.sock,server=on,wait=off", "name=io.bxos.try.status", "-qmp unix:/tmp/w/qmp.sock,server=on,wait=off",
+			"path=/tmp/w/sh,,are,security_model=none,multidevs=remap,guest_owner_uid=1000,guest_owner_gid=1000",
+			"mount_tag=bxostry.share", "bxostry.host=macos", "-serial file:/tmp/w/serial.log" ] ) {
+			checks.check( command.find( part ) > 0, "the command line has #part#" );
+		}
+		settings.accelerator = "hvf";
+		settings.plainShare = true;
+		command = smoke.launchArguments( settings, "/tmp/w", "/tmp/w/share" ).toList( " " );
+		checks.check( command.find( "-accel hvf -cpu host" ) > 0, "hvf uses the app's hvf line" );
+		checks.check( !command.find( "guest_owner_uid" ), "--plain-share leaves out guest_owner_*" );
+
+		checks.check( smoke.hasShare( 'dev: virtio-9p-pci, id ""' & chr( 10 ) & '  mount_tag = "bxostry.share"' & chr( 10 ) & '  fsdev = "hs0"' ), "the qtree check finds the share" );
+		checks.check( !smoke.hasShare( 'dev: virtio-9p-pci' & chr( 10 ) & '  mount_tag = "other"' ), "the qtree check needs the mount tag" );
+	}
+
+}

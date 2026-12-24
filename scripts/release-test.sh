@@ -23,7 +23,7 @@ check "snapshot tag" "$(value tag "$out")" "snapshot"
 check "commit" "$(value commit "$out")" "0123456"
 check "next version" "$(value next_version "$out")" "1.5.0"
 check "build date" "$(value build_date "$out")" "2026-12-24T00:00:00Z"
-check "json is valid and matches" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["build_version"])' "$work/v.json")" "1.4.2-snapshot+17"
+check "json is valid and matches" "$(jq -r .build_version "$work/v.json")" "1.4.2-snapshot+17"
 
 out="$(bash "$script" --root "$work" metadata --build-id 18 --revision "$sha")"
 check "release version" "$(value version "$out")" "1.4.2"

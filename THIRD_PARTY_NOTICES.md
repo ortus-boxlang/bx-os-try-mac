@@ -30,6 +30,6 @@ QEMU, libfdt, iPXE, GLib and libintl are under the GPL or LGPL. Their correspond
 - `downloads/qemu-11.1.4.tar.xz`, unchanged: <https://download.qemu.org/qemu-11.1.4.tar.xz> (SHA-256 `2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458`, signed by QEMU's release key `CEACC9E15534EBABB82D3FA03353C9CEF108B584`). It holds the sources of the edk2 firmware (`roms/edk2`) and of iPXE (`roms/ipxe`) too.
 - `downloads/dtc-b6910bec11614980a21e46fbccc35934b671bd81.tar.gz`: the dtc tree QEMU's configure fetched from <https://gitlab.com/qemu-project/dtc.git> at that commit.
 - `downloads/glib-2.90.3.tar.xz`, `gettext-1.0.tar.gz`, `pcre2-10.50.tar.bz2`, `pixman-0.46.4.tar.gz`, `libslirp-v4.9.9.tar.gz`: the source tarballs the Homebrew bottles were built from, unchanged, with the URLs and SHA-256 in `runtime/sources.lock.json`. Homebrew's build recipes for them are in <https://github.com/Homebrew/homebrew-core>.
-- `repository/`: this repository's `runtime/` folder (the patches, `build.sh`, `build.py`, the lock), `README.md`, `THIRD_PARTY_NOTICES.md` and `LICENSE`, which made the archive from those inputs.
+- `repository/`: this repository's `runtime/` folder (the patches, `build.sh`, `Builder.bx` and its `lib/`, the lock) and `scripts/`, `README.md`, `THIRD_PARTY_NOTICES.md` and `LICENSE`, which made the archive from those inputs.
 
 The same scripts and patches are public in <https://github.com/ortus-boxlang/bx-os-try-mac>.

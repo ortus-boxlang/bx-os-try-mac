@@ -1,0 +1,78 @@
+/**
+ * The checks of a test run: counts passes and failures and prints the failures.
+ */
+class {
+
+	/** How many checks passed. */
+	property name="passed" type="numeric";
+
+	/** The failed checks, as suite: label. */
+	property name="failures" type="array";
+
+	/** The suite being run. */
+	property name="current" type="string";
+
+	/**
+	 * Starts a run.
+	 *
+	 * @return This object.
+	 */
+	function init() {
+		variables.passed = 0;
+		variables.failures = [];
+		variables.current = "";
+		return this;
+	}
+
+	/**
+	 * Names the suite the next checks belong to.
+	 *
+	 * @name The suite's name.
+	 */
+	void function suite( required string name ) {
+		variables.current = name;
+	}
+
+	/**
+	 * Records one check.
+	 *
+	 * @condition Whether it holds.
+	 * @label What it checks.
+	 */
+	void function check( required boolean condition, required string label ) {
+		if ( condition ) {
+			variables.passed++;
+			return;
+		}
+		variables.failures.append( "#variables.current#: #label#" );
+		systemOutput( "FAIL #variables.current#: #label#", true );
+	}
+
+	/**
+	 * Records that a function fails with an error of a type.
+	 *
+	 * @action The function to run.
+	 * @errorType The error type it must throw.
+	 * @label What it checks.
+	 */
+	void function throws( required function action, required string errorType, required string label ) {
+		var thrown = "";
+		try {
+			action();
+		} catch ( any error ) {
+			thrown = error.type;
+		}
+		check( thrown == errorType, label & " (threw '#thrown#')" );
+	}
+
+	/**
+	 * Prints the summary.
+	 *
+	 * @return The exit code: 0 when every check passed, else 1.
+	 */
+	numeric function finish() {
+		systemOutput( "#variables.passed# passed, #variables.failures.len()# failed", true );
+		return variables.failures.len() ? 1 : 0;
+	}
+
+}

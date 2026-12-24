@@ -57,6 +57,8 @@ jobs:
     name: Scripts, pins and patches (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      MATCHBOX: build/matchbox/matchbox
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -67,8 +69,11 @@ jobs:
         run: |
           for script in $(git ls-files '*.sh'); do bash -n "$script"; done
           shellcheck $(git ls-files '*.sh')
-          python3 -m py_compile runtime/build.py runtime/tests/qmp_smoke.py
           if git grep -nF "$(printf '\xe2\x80\x94')"; then echo "no em dashes, please"; exit 1; fi
+      - name: MatchBox
+        run: scripts/get-matchbox.sh "$MATCHBOX"
+      - name: Unit tests
+        run: '"$MATCHBOX" runtime/Tests.bx'
       - name: Download and check every pinned input, apply the patches
         run: runtime/build.sh --prepare-only
       - name: QEMU from Ubuntu
@@ -83,7 +88,7 @@ jobs:
             bunzip2 -c "build/source/qemu-11.1.4/pc-bios/$firmware.bz2" > "build/firmware/$firmware"
           done
           # --plain-share: Ubuntu's QEMU lacks patches/qemu-9p-guest-owner.patch and its guest_owner_* options
-          python3 -I runtime/tests/qmp_smoke.py --qemu "$(command -v qemu-system-aarch64)" \
+          "$MATCHBOX" runtime/QmpSmoke.bx --qemu "$(command -v qemu-system-aarch64)" \
             --code build/firmware/edk2-aarch64-code.fd --vars build/firmware/edk2-arm-vars.fd \
             --accelerator tcg --display none --plain-share --output build/smoke-linux
 
@@ -94,6 +99,7 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      MATCHBOX: build/matchbox/matchbox
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -106,6 +112,8 @@ jobs:
           key: runtime-downloads-${{ hashFiles('runtime/sources.lock.json') }}
       - name: Build tools (not shipped)
         run: brew install ninja pkgconf
+      - name: MatchBox
+        run: scripts/get-matchbox.sh "$MATCHBOX"
       - name: Build the runtime
         run: runtime/build.sh --version "$VERSION" --build build/version/version.json
 
@@ -153,14 +161,14 @@ jobs:
       - name: Boot a blank disk to UEFI with the app's arguments (TCG, no window)
         run: |
           runtime=build/unpacked/qemu
-          python3 -I runtime/tests/qmp_smoke.py --qemu "$runtime/bin/qemu-system-aarch64" \
+          "$MATCHBOX" runtime/QmpSmoke.bx --qemu "$runtime/bin/qemu-system-aarch64" \
             --code "$runtime/share/qemu/edk2-aarch64-code.fd" --vars "$runtime/share/qemu/edk2-arm-vars.fd" \
             --accelerator tcg --display none --output build/smoke-none
       - name: The same with the Cocoa window (unverified on hosted runners, so it may fail)
         continue-on-error: true
         run: |
           runtime=build/unpacked/qemu
-          python3 -I runtime/tests/qmp_smoke.py --qemu "$runtime/bin/qemu-system-aarch64" \
+          "$MATCHBOX" runtime/QmpSmoke.bx --qemu "$runtime/bin/qemu-system-aarch64" \
             --code "$runtime/share/qemu/edk2-aarch64-code.fd" --vars "$runtime/share/qemu/edk2-arm-vars.fd" \
             --accelerator tcg --display cocoa --output build/smoke-cocoa
 
