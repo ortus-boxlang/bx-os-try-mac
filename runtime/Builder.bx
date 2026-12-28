@@ -107,7 +107,7 @@ class {
 	 */
 	void function printRows( required array rows ) {
 		for ( var row in rows ) {
-			systemOutput( row.toList( chr( 31 ) ), true );
+			systemOutput( row.toList( char( 31 ) ), true );
 		}
 	}
 
@@ -241,7 +241,7 @@ class {
 		if ( result.exitCode != 0 ) {
 			fail( "find failed in #folder#: #result.error#" );
 		}
-		var out = result.output.listToArray( chr( 10 ) ).map( ( path ) => path.mid( folder.len() + 2, path.len() - folder.len() - 1 ) );
+		var out = result.output.listToArray( char( 10 ) ).map( ( path ) => path.mid( folder.len() + 2, path.len() - folder.len() - 1 ) );
 		out.sort( "text" );
 		return out;
 	}
@@ -389,7 +389,7 @@ class {
 	 */
 	array function parseDylibs( required string listing ) {
 		var out = [];
-		var lines = listing.listToArray( chr( 10 ) );
+		var lines = listing.listToArray( char( 10 ) );
 		for ( var index = 2; index <= lines.len(); index++ ) {
 			var found = reFind( "^\s*(\S.*?) \(compatibility version ([0-9.]+), current version ([0-9.]+)\)\s*$", lines[ index ], 1, true );
 			if ( found.pos[ 1 ] ) {
@@ -412,7 +412,7 @@ class {
 	struct function links( required string toolName, required string path ) {
 		var listed = toolName == "otool" ? tool( "otool", [ "-L", path ] ) : tool( "llvm-objdump", [ "--macho", "--dylibs-used", path ] );
 		var identity = toolName == "otool" ? tool( "otool", [ "-D", path ] ) : tool( "llvm-objdump", [ "--macho", "--dylib-id", path ] );
-		var identityLines = identity.listToArray( chr( 10 ) ).map( ( line ) => line.trim() ).filter( ( line ) => line.len() );
+		var identityLines = identity.listToArray( char( 10 ) ).map( ( line ) => line.trim() ).filter( ( line ) => line.len() );
 		var ownName = identityLines.len() > 1 ? identityLines[ 2 ] : "";
 		var entries = parseDylibs( listed );
 		var own = {};
@@ -497,7 +497,7 @@ class {
 			systemOutput( "ok  #path#: #dependencies.len()# libraries", true );
 		}
 		if ( problems.len() ) {
-			fail( problems.toList( chr( 10 ) ) );
+			fail( problems.toList( char( 10 ) ) );
 		}
 	}
 
@@ -534,7 +534,7 @@ class {
 	 * @return Structs with file and sha256.
 	 */
 	array function patches( required string folder ) {
-		return fileRead( folder & "/series" ).listToArray( chr( 10 ) )
+		return fileRead( folder & "/series" ).listToArray( char( 10 ) )
 			.map( ( line ) => line.trim() )
 			.filter( ( line ) => line.len() && !line.startsWith( "##" ) )
 			.map( ( name ) => [ "file" : name, "sha256" : files.sha256( folder & "/" & name ) ] );
@@ -610,7 +610,7 @@ class {
 			fileMap[ path ] = [ "sha256" : files.sha256( root & "/" & path ), "size" : getFileInfo( root & "/" & path ).size ];
 		}
 		var data = manifest( lock, version, readBuild( options.get( "build" ), version ), patches( files.absolute( options.require( "patches" ) ) ), options.require( "commit" ), fileMap );
-		fileWrite( root & "/runtime.json", jsonPrettify( jsonSerialize( data ) ) & chr( 10 ) );
+		fileWrite( root & "/runtime.json", jsonPrettify( jsonSerialize( data ) ) & char( 10 ) );
 		systemOutput( "wrote #root#/runtime.json (#fileMap.count()# files)", true );
 	}
 

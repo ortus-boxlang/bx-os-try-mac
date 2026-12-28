@@ -18,7 +18,7 @@ class {
 		checks.check( !bytes.containsHex( "0414", "A" ), "matches whole bytes only (A is 41)" );
 		checks.check( bytes.tail( log, 4 ).left( 3 ) == "oot", "tail reads past bytes that are not UTF-8" );
 		var flat = folder & "/flat.ppm";
-		var header = lCase( binaryEncode( charsetDecode( "P6" & chr( 10 ) & "## a comment" & chr( 10 ) & "4 2" & chr( 10 ) & "255" & chr( 10 ), "utf-8" ), "hex" ) );
+		var header = lCase( binaryEncode( charsetDecode( "P6" & char( 10 ) & "## a comment" & char( 10 ) & "4 2" & char( 10 ) & "255" & char( 10 ), "utf-8" ), "hex" ) );
 		fileWrite( flat, binaryDecode( header & repeatString( "102030", 8 ), "hex" ) );
 		checks.check( bytes.ppmIsFlat( flat ), "a one-color PPM is flat" );
 		var drawn = folder & "/drawn.ppm";

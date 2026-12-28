@@ -32,8 +32,8 @@ class {
 		checks.check( command.find( "-accel hvf -cpu host" ) > 0, "hvf uses the app's hvf line" );
 		checks.check( !command.find( "guest_owner_uid" ), "--plain-share leaves out guest_owner_*" );
 
-		checks.check( smoke.hasShare( 'dev: virtio-9p-pci, id ""' & chr( 10 ) & '  mount_tag = "bxostry.share"' & chr( 10 ) & '  fsdev = "hs0"' ), "the qtree check finds the share" );
-		checks.check( !smoke.hasShare( 'dev: virtio-9p-pci' & chr( 10 ) & '  mount_tag = "other"' ), "the qtree check needs the mount tag" );
+		checks.check( smoke.hasShare( 'dev: virtio-9p-pci, id ""' & char( 10 ) & '  mount_tag = "bxostry.share"' & char( 10 ) & '  fsdev = "hs0"' ), "the qtree check finds the share" );
+		checks.check( !smoke.hasShare( 'dev: virtio-9p-pci' & char( 10 ) & '  mount_tag = "other"' ), "the qtree check needs the mount tag" );
 	}
 
 }
