@@ -121,11 +121,11 @@ class {
 	 * @builder The Builder.
 	 */
 	void function linking( required checks, required builder ) {
-		var tab = chr( 9 );
+		var tab = char( 9 );
 		var listing = [ "dist/qemu/lib/libglib-2.0.0.dylib:",
 			tab & "@rpath/libglib-2.0.0.dylib (compatibility version 8801.0.0, current version 8801.3.0)",
 			tab & "@rpath/libintl.8.dylib (compatibility version 13.0.0, current version 13.3.0)",
-			tab & "/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)" ].toList( chr( 10 ) );
+			tab & "/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)" ].toList( char( 10 ) );
 		var parsed = builder.parseDylibs( listing );
 		checks.check( parsed.len() == 3, "parseDylibs: every dependency line" );
 		checks.check( parsed.first().name == "@rpath/libglib-2.0.0.dylib" && parsed.first().compatibility == "8801.0.0", "parseDylibs: name and compatibility version" );
@@ -166,7 +166,7 @@ class {
 		checks.check( data.keyArray().toList() == "schema,name,version,system,arch,minimumMacOS,program,firmware,entitlements,build,qemu,dtc,libraries,repository,commit,files",
 			"runtimeJson: keys in the order build.py wrote them" );
 		checks.check( data.files.keyArray().toList() == "bin/qemu-system-aarch64" && data.files[ "bin/qemu-system-aarch64" ].size == 1, "runtimeJson: every file but runtime.json, with its size" );
-		checks.check( data.qemu.patches.len() == fileRead( "runtime/patches/series" ).listToArray( chr( 10 ) ).filter( ( line ) => line.trim().len() && !line.startsWith( "##" ) ).len(),
+		checks.check( data.qemu.patches.len() == fileRead( "runtime/patches/series" ).listToArray( char( 10 ) ).filter( ( line ) => line.trim().len() && !line.startsWith( "##" ) ).len(),
 			"runtimeJson: every patch of the series" );
 		checks.check( data.libraries.len() == lock.bottles.len() && data.commit == "abc", "runtimeJson: the libraries and the commit" );
 		systemExecute( name = "ln", arguments = [ "-s", "bin/qemu-system-aarch64", runtime & "/link" ] );
