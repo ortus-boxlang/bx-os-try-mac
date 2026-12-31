@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runtime release versions, the same flow as BxOS (scripts/release.py there): runtime/VERSION holds the base version (0.1.0);
-# development builds 0.1.0-snapshot+BUILD for the beta channel, a merge to main releases 0.1.0 on the stable channel with tag v0.1.0,
+# development builds 0.1.0-snapshot+BUILD for the snapshot channel; a merge to main releases 0.1.0 on the stable channel with tag v0.1.0,
 # then development moves to the next minor (0.2.0). A patch release is a manual edit of runtime/VERSION on development before merging.
 #   scripts/release.sh metadata [--snapshot] --build-id N --revision SHA [--json FILE]   key=value lines for $GITHUB_OUTPUT
 #   scripts/release.sh bump --released-version X.Y.Z                                     runtime/VERSION moves to the next minor; prints it
@@ -41,7 +41,7 @@ metadata() {
 	[[ "$revision" =~ ^[a-f0-9]{40}$ ]] || die "the revision must be a full Git commit SHA"
 	local base version channel tag
 	base="$(read_version)"
-	if [[ "$snapshot" == "yes" ]]; then version="$base-snapshot"; channel="beta"; tag="snapshot"; else version="$base"; channel="stable"; tag="v$base"; fi
+	if [[ "$snapshot" == "yes" ]]; then version="$base-snapshot"; channel="snapshot"; tag="snapshot"; else version="$base"; channel="stable"; tag="v$base"; fi
 	local lines=(
 		"base_version=$base"
 		"version=$version"

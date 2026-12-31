@@ -138,7 +138,7 @@ The same flow as BxOS. `runtime/VERSION` holds the base version, and `scripts/re
 
 | Push to | Version | Publishes |
 |---|---|---|
-| `development` | `X.Y.Z-snapshot+BUILD` | S3 `beta` and the rolling GitHub release `snapshot`, both replaced by the next snapshot |
+| `development` | `X.Y.Z-snapshot+BUILD` | S3 channel `snapshot` and the rolling GitHub release `snapshot`, both replaced by the next snapshot |
 | `main` | `X.Y.Z` | S3 `stable`, tag `vX.Y.Z` and its GitHub release. Then development moves to the next minor |
 
 Pull requests only build and test. A patch release is a manual edit of `runtime/VERSION` on development before merging to main. `runtime/build.sh --version X.Y.Z[-snapshot] --build FILE` is what CI runs; `FILE` (from `scripts/release.sh metadata --json`) stamps `runtime.json` with the build version, number, date, commit and channel.
@@ -147,10 +147,10 @@ Each release is the archive, its `.sha-256`, the `runtime.json` copy and the sou
 
 ```text
 https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/VERSION/   the files (X.Y.Z-snapshot or X.Y.Z)
-https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/latest.json  {beta, stable}: version, build, url, sha256, size, source, manifest
+https://downloads.ortussolutions.com/ortussolutions/bxos/try/runtime/macos-arm64/latest.json  {snapshot, stable}: version, build, url, sha256, size, source, manifest
 ```
 
-The app follows `beta` on its development branch and pins an exact `stable` version for its releases (its `runtime.lock.json`).
+The app follows `snapshot` on its development branch and pins an exact `stable` version for its releases (its `runtime.lock.json`).
 
 Before each release, on an Apple Silicon Mac (by hand, until a self-hosted runner does it):
 

@@ -3,7 +3,7 @@ name: Runtime (macOS arm64)
 # Builds the QEMU runtime for the Try BxOS app on macOS (runtime/build.sh) and boots a blank disk to the UEFI boot manager with
 # the app's launch arguments. GitHub's Apple Silicon runners cannot run HVF (no nested virtualization), so the boot uses TCG and
 # no window; HVF and the Cocoa window are checked on a real Mac (README.md).
-# Releases, the same flow as BxOS: development publishes X.Y.Z-snapshot+BUILD (S3 beta, the rolling GitHub release "snapshot"); a merge
+# Releases, the same flow as BxOS: development publishes X.Y.Z-snapshot+BUILD (S3 snapshot channel, the rolling GitHub release "snapshot"); a merge
 # to main releases X.Y.Z (S3 stable, tag vX.Y.Z, a GitHub release), then development moves to the next minor (scripts/release.sh).
 on:
   push:
@@ -235,10 +235,10 @@ jobs:
           size="$(stat -c %s "assets/$name.tar.gz")"
           sha="$(cut -d' ' -f1 "assets/$name.tar.gz.sha-256")"
           old="$(curl -fsSL "$BASE_URL/$PLATFORM/latest.json" || echo '{}')"
-          # the snapshot moves beta, a release moves stable; the app reads this to follow a channel
+          # a snapshot moves the snapshot channel, a release moves stable; the app reads this to follow a channel
           jq -n --argjson old "$old" --slurpfile runtime "assets/$name.json" --arg c "$CHANNEL" --arg url "$BASE_URL/$PLATFORM/$VERSION/$name.tar.gz" \
             --arg sha "$sha" --argjson size "$size" \
-            '$old + {($c): {version: $runtime[0].version, build: $runtime[0].build, url: $url, sha256: $sha, size: $size,
+            '($old | del(.beta)) + {($c): {version: $runtime[0].version, build: $runtime[0].build, url: $url, sha256: $sha, size: $size,
               source: ($url | sub("\\.tar\\.gz$"; "-source.tar")), manifest: ($url | sub("\\.tar\\.gz$"; ".json"))}}' > "publish/$PLATFORM/latest.json"
           cat "publish/$PLATFORM/latest.json"
       - name: Upload to S3 (public-read, under ortussolutions/bxos/try/runtime)
